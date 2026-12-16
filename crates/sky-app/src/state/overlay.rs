@@ -1,5 +1,5 @@
-//! Overlay mark state (labels, boxes, lines). Coordinates are normalized
-//! 0..1000 on the primary display, matching `sky-core` actions.
+//! Overlay mark state (labels, boxes, lines, points). Coordinates are
+//! normalized 0..1000 on the primary display, matching `sky-core` actions.
 
 use sky_core::Action;
 use std::time::{Duration, Instant};
@@ -26,9 +26,111 @@ pub struct LineMark {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
-    Label { text: String, x: f32, y: f32 },
+    Label {
+        text: String,
+        x: f32,
+        y: f32,
+    },
     Box(BoxMark),
     Line(LineMark),
+    Point {
+        x: f32,
+        y: f32,
+        label: Option<String>,
+    },
+}
+
+/// Overlay-facing update emitted by the production `Agent`'s `OverlaySink`
+/// adapter and applied on the GPUI foreground thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OverlayUpdate {
+    Label {
+        text: String,
+        x: f32,
+        y: f32,
+    },
+    Box {
+        text: Option<String>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Line {
+        text: Option<String>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Point {
+        x: f32,
+        y: f32,
+        label: Option<String>,
+    },
+    Clear,
+}
+
+impl OverlayUpdate {
+    fn into_mark(self) -> Option<Mark> {
+        match self {
+            OverlayUpdate::Label { text, x, y } => Some(Mark::Label { text, x, y }),
+            OverlayUpdate::Box { text, x, y, w, h } => {
+                Some(Mark::Box(BoxMark { x, y, w, h, text }))
+            }
+            OverlayUpdate::Line { text, x, y, w, h } => {
+                Some(Mark::Line(LineMark { x, y, w, h, text }))
+            }
+            OverlayUpdate::Point { x, y, label } => Some(Mark::Point { x, y, label }),
+            OverlayUpdate::Clear => None,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            OverlayUpdate::Label { .. } => "label",
+            OverlayUpdate::Box { .. } => "box",
+            OverlayUpdate::Line { .. } => "line",
+            OverlayUpdate::Point { .. } => "point",
+            OverlayUpdate::Clear => "clear",
+        }
+    }
+}
+
+/// Render/paint timing hooks for the real GPUI overlay. The overlay callback
+/// latency (`OverlayState::last_callback_latency_us`) is measured when the
+/// agent's `OverlaySink` adapter receives the draw call on the worker thread;
+/// `last_render_latency_us` is measured in `OverlayRoot::render`; and
+/// `last_paint_latency_us` is measured in the window's next-frame callback
+/// scheduled from render (after the frame containing the mark was presented).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverlayPaintMetrics {
+    pub last_render_latency_us: Option<u64>,
+    pub last_paint_latency_us: Option<u64>,
+    pub render_count: u64,
+    pub paint_count: u64,
+}
+
+impl OverlayPaintMetrics {
+    pub fn record_render(&mut self, submit_at: Instant, now: Instant) -> Option<u64> {
+        let micros = now
+            .saturating_duration_since(submit_at)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        self.last_render_latency_us = Some(micros);
+        self.render_count = self.render_count.saturating_add(1);
+        Some(micros)
+    }
+
+    pub fn record_paint(&mut self, submit_at: Instant, now: Instant) -> Option<u64> {
+        let micros = now
+            .saturating_duration_since(submit_at)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        self.last_paint_latency_us = Some(micros);
+        self.paint_count = self.paint_count.saturating_add(1);
+        Some(micros)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +139,7 @@ pub struct OverlayState {
     generation: u64,
     submit_at: Option<Instant>,
     updated_at: Option<Instant>,
+    last_callback_latency_us: Option<u64>,
     last_update_latency_us: Option<u64>,
     expires_at: Option<Instant>,
 }
@@ -54,6 +157,7 @@ impl OverlayState {
             generation: 1,
             submit_at: None,
             updated_at: None,
+            last_callback_latency_us: None,
             last_update_latency_us: None,
             expires_at: None,
         }
@@ -75,7 +179,13 @@ impl OverlayState {
         self.updated_at
     }
 
-    /// In-app submit → overlay-state-updated latency in microseconds.
+    /// Submit → `OverlaySink` callback latency in microseconds (measured on
+    /// the production Agent worker thread).
+    pub fn last_callback_latency_us(&self) -> Option<u64> {
+        self.last_callback_latency_us
+    }
+
+    /// Submit → overlay state updated on the foreground in microseconds.
     pub fn last_update_latency_us(&self) -> Option<u64> {
         self.last_update_latency_us
     }
@@ -87,6 +197,40 @@ impl OverlayState {
     /// Remember when the user submitted the turn that may draw marks.
     pub fn record_submit(&mut self, at: Instant) {
         self.submit_at = Some(at);
+    }
+
+    /// Apply an update produced by the production `Agent`'s `OverlaySink`.
+    /// `callback_at` is the instant the worker received the draw call;
+    /// `now` is the foreground application time. Returns true when the
+    /// overlay changed visually.
+    pub fn apply_update(
+        &mut self,
+        update: OverlayUpdate,
+        callback_at: Instant,
+        now: Instant,
+    ) -> bool {
+        match update {
+            OverlayUpdate::Clear => {
+                self.clear();
+                true
+            }
+            other => {
+                let Some(mark) = other.into_mark() else {
+                    return false;
+                };
+                self.marks.clear();
+                self.marks.push(mark);
+                self.touch(now);
+                if let Some(start) = self.submit_at {
+                    let callback = callback_at
+                        .saturating_duration_since(start)
+                        .as_micros()
+                        .min(u64::MAX as u128) as u64;
+                    self.last_callback_latency_us = Some(callback);
+                }
+                true
+            }
+        }
     }
 
     /// Apply an overlay-producing action. Returns true when the action drew
@@ -118,6 +262,10 @@ impl OverlayState {
         self.marks.clear();
         self.marks.push(mark);
         self.touch(now);
+        if let Some(start) = self.submit_at {
+            let micros = now.saturating_duration_since(start).as_micros();
+            self.last_callback_latency_us = Some(micros.min(u64::MAX as u128) as u64);
+        }
         true
     }
 
@@ -218,6 +366,67 @@ mod tests {
         assert_eq!(o.marks().len(), 1);
         assert!(matches!(o.marks()[0], Mark::Box(_)));
         assert_ne!(o.generation(), gen);
+    }
+
+    #[test]
+    fn worker_update_records_callback_and_state_latency() {
+        let mut o = OverlayState::new();
+        let t0 = Instant::now();
+        o.record_submit(t0);
+        let callback = t0 + Duration::from_micros(250);
+        let applied = t0 + Duration::from_micros(900);
+        assert!(o.apply_update(
+            OverlayUpdate::Label {
+                text: "Hello".into(),
+                x: 500.0,
+                y: 400.0
+            },
+            callback,
+            applied
+        ));
+        assert_eq!(o.last_callback_latency_us(), Some(250));
+        assert_eq!(o.last_update_latency_us(), Some(900));
+    }
+
+    #[test]
+    fn point_update_sets_point_mark() {
+        let mut o = OverlayState::new();
+        o.record_submit(Instant::now());
+        assert!(o.apply_update(
+            OverlayUpdate::Point {
+                x: 250.0,
+                y: 750.0,
+                label: Some("Send".into())
+            },
+            Instant::now(),
+            Instant::now()
+        ));
+        assert_eq!(
+            o.marks(),
+            &[Mark::Point {
+                x: 250.0,
+                y: 750.0,
+                label: Some("Send".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn paint_metrics_record_render_and_paint_latency() {
+        let t0 = Instant::now();
+        let mut m = OverlayPaintMetrics::default();
+        assert_eq!(
+            m.record_render(t0, t0 + Duration::from_micros(500)),
+            Some(500)
+        );
+        assert_eq!(
+            m.record_paint(t0, t0 + Duration::from_micros(1200)),
+            Some(1200)
+        );
+        assert_eq!(m.render_count, 1);
+        assert_eq!(m.paint_count, 1);
+        assert_eq!(m.last_render_latency_us, Some(500));
+        assert_eq!(m.last_paint_latency_us, Some(1200));
     }
 
     #[test]

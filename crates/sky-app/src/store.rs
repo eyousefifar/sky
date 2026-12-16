@@ -1,23 +1,29 @@
 //! Application store: one GPUI entity shared by the bar and overlay windows.
 //! Pure state machines live in `state/`; this module wires them together with
-//! usecase-style methods that spawn blocking work on OS threads and apply
-//! results only while the session epoch is current.
+//! the single production `sky_agent::Agent` turn engine. All typed/voice-ready
+//! input goes through `TurnEngine` (worker thread + event queue); results,
+//! overlay draws and approval requests are applied on the foreground only
+//! while the turn/epoch is current.
 
 use crate::i18n;
 use crate::services::{
-    describe_action, execute_driver_action, spawn_worker, AppEvent, AssistantBackend, EventQueue,
-    ModelBackend, ModelUiStatus,
+    agent_settings, spawn_worker, AppEvent, EventQueue, ModelBackend, ModelInfo, ModelUiStatus,
+    TurnEngine,
 };
+use crate::state::overlay::OverlayPaintMetrics;
 use crate::state::settings_state::{
     cycle_appearance, cycle_language, cycle_pointer_mode, cycle_profile, profile_summary,
     ProfileSummary,
 };
 use crate::state::{BarPhase, BarState, EscAction, History, OverlayState, ReviewState};
+use sky_agent::{ApprovalDecision, OutcomeKind, TurnOutcome};
 use sky_core::config::LanguageSetting;
-use sky_core::{Language, LocalCommand, LocalCommandParser, ModelsConfig, Session, Settings};
+use sky_core::{Language, ModelsConfig, Session, Settings};
 use sky_platform::PlatformDriver;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -38,14 +44,15 @@ pub struct AppStore {
     pub settings: Settings,
     pub settings_path: PathBuf,
     pub models: ModelsConfig,
-    pub parser: LocalCommandParser,
     pub view: ViewMode,
     pub bar: BarState,
     pub history: History,
     pub overlay: OverlayState,
+    pub overlay_paint: Rc<RefCell<OverlayPaintMetrics>>,
     pub review: ReviewState,
     pub driver: Arc<dyn PlatformDriver>,
-    pub backend: Arc<dyn AssistantBackend>,
+    pub engine: TurnEngine,
+    pub model_info: ModelInfo,
     pub model_backend: Arc<dyn ModelBackend>,
     pub queue: EventQueue,
     pub model_status: BTreeMap<String, ModelUiStatus>,
@@ -57,6 +64,9 @@ pub struct AppStore {
     pub last_action_latency_us: Option<u64>,
     pub input_draft: String,
     pub backend_online: bool,
+    pub active_turn: u64,
+    pub completed_turns: u64,
+    pub last_turn_kind: Option<OutcomeKind>,
 }
 
 impl AppStore {
@@ -66,7 +76,8 @@ impl AppStore {
         settings_path: PathBuf,
         models: ModelsConfig,
         driver: Arc<dyn PlatformDriver>,
-        backend: Arc<dyn AssistantBackend>,
+        engine: TurnEngine,
+        model_info: ModelInfo,
         model_backend: Arc<dyn ModelBackend>,
         queue: EventQueue,
     ) -> Self {
@@ -79,20 +90,21 @@ impl AppStore {
             ViewMode::Onboarding
         };
         let onboarding_step = 0;
-        let backend_online = backend.is_online();
+        let backend_online = model_info.configured;
         Self {
             session: Session::new(),
             settings,
             settings_path,
             models,
-            parser: LocalCommandParser::new(),
             view,
             bar: BarState::new(),
             history: History::default(),
             overlay: OverlayState::new(),
+            overlay_paint: Rc::new(RefCell::new(OverlayPaintMetrics::default())),
             review: ReviewState::new(),
             driver,
-            backend,
+            engine,
+            model_info,
             model_backend,
             queue,
             model_status,
@@ -104,6 +116,9 @@ impl AppStore {
             last_action_latency_us: None,
             input_draft: String::new(),
             backend_online,
+            active_turn: 0,
+            completed_turns: 0,
+            last_turn_kind: None,
         }
     }
 
@@ -155,209 +170,85 @@ impl AppStore {
 
     pub fn backend_chip(&self) -> String {
         if self.backend_online {
-            self.backend.label()
+            self.model_info.label.clone()
         } else {
             format!("Local · {} · offline", self.settings.model_profile)
         }
     }
 
+    pub fn mic_available(&self) -> bool {
+        // Speech wiring lands in S3; never advertise a working mic before then.
+        false
+    }
+
+    pub fn model_operations_available(&self) -> bool {
+        self.model_backend.operations_available()
+    }
+
     // ------------------------------------------------------------------
-    // Turn submission & local fast path
+    // Turn submission: all input goes through the single production Agent
     // ------------------------------------------------------------------
 
-    /// Submit typed text. Fast path runs with zero model/screenshot calls;
-    /// unmatched text goes to the local model backend and reports offline
-    /// honestly when no server is reachable.
-    pub fn submit_text(&mut self, raw: &str, cx: &mut gpui::Context<Self>) {
-        let text = raw.trim().to_string();
+    fn submit_inner(&mut self, raw: &str) -> bool {
+        let text = raw.trim();
         if text.is_empty() {
-            return;
+            return false;
         }
         let now = Instant::now();
         let epoch = self.session.bump();
-        let guard = self.session.guard();
-        self.history.push(text.clone());
+        self.active_turn = self.active_turn.wrapping_add(1);
+        let turn_id = self.active_turn;
+        self.history.push(text.to_string());
         self.overlay.record_submit(now);
         self.review.cancel();
+        self.engine.cancel_approval();
         self.input_draft.clear();
-        let lang = self.settings.language;
-        let matched = self.parser.match_command(&text, self.parser_language());
-        match matched {
-            Some(LocalCommand::Stop) => {
-                self.stop_internal(now, cx);
-            }
-            Some(LocalCommand::Action(action)) => {
-                crate::services::log::log_event(
-                    "turn",
-                    serde_json::json!({
-                        "route": "fast",
-                        "action": action.name(),
-                        "chars": text.chars().count(),
-                        "epoch": epoch,
-                    }),
-                );
-                self.dispatch_action(action, guard, now, cx);
-            }
-            None => {
-                if self.backend_online {
-                    self.bar.begin_thinking(i18n::status_thinking(lang));
-                    let queue = self.queue.clone();
-                    let backend = self.backend.clone();
-                    let guard2 = guard.clone();
-                    let prompt = text.clone();
-                    crate::services::log::log_event(
-                        "turn",
-                        serde_json::json!({
-                            "route": "model",
-                            "chars": text.chars().count(),
-                            "epoch": epoch,
-                        }),
-                    );
-                    spawn_worker(queue, move || {
-                        let result = backend.ask(&prompt, &guard2);
-                        AppEvent::AssistantResult { epoch, result }
-                    });
-                } else {
-                    self.bar
-                        .error(i18n::offline_message(lang), i18n::status_error(lang));
-                    crate::services::log::log_event(
-                        "turn",
-                        serde_json::json!({
-                            "route": "model_offline",
-                            "chars": text.chars().count(),
-                            "epoch": epoch,
-                        }),
-                    );
-                }
-            }
+        self.bar
+            .begin_thinking(i18n::status_thinking(self.settings.language));
+        crate::services::log::log_event(
+            "turn",
+            serde_json::json!({
+                "route": "submitted",
+                "chars": text.chars().count(),
+                "epoch": epoch,
+                "turn": turn_id,
+            }),
+        );
+        let session = self.session.clone();
+        let settings = agent_settings(&self.settings);
+        self.engine
+            .submit(turn_id, epoch, text, &session, now, settings);
+        true
+    }
+
+    /// Submit typed text. Every turn (fast path, point, model) is routed by
+    /// the production `sky_agent::Agent` on its worker thread.
+    pub fn submit_text(&mut self, raw: &str, cx: &mut gpui::Context<Self>) {
+        if self.submit_inner(raw) {
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub fn submit_text_no_cx(&mut self, raw: &str) {
-        // Test/helper path: same as submit_text without notifying.
-        let text = raw.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let now = Instant::now();
-        let epoch = self.session.bump();
-        let guard = self.session.guard();
-        self.history.push(text.clone());
-        self.overlay.record_submit(now);
-        self.input_draft.clear();
-        let lang = self.settings.language;
-        let matched = self.parser.match_command(&text, self.parser_language());
-        match matched {
-            Some(LocalCommand::Stop) => {
-                self.session.bump();
-                self.review.cancel();
-                self.overlay.clear();
-                self.bar.stop(now, i18n::status_stopped(lang));
-            }
-            Some(LocalCommand::Action(action)) => {
-                if self.overlay.apply_action(&action, now) {
-                    let latency = self.overlay.last_update_latency_us().unwrap_or(0);
-                    self.last_action_latency_us = Some(latency);
-                    self.parser.completed(&action);
-                    self.bar
-                        .answer(describe_action(&action), i18n::status_done(lang));
-                    crate::services::log::log_event(
-                        "overlay_update",
-                        serde_json::json!({
-                            "latency_us": latency,
-                            "generation": self.overlay.generation(),
-                            "action": action.name(),
-                        }),
-                    );
-                } else if matches!(action, sky_core::Action::Record { .. })
-                    && !self.settings.record_enabled
-                {
-                    self.bar.error(
-                        "Screen recording is off — enable it in Settings".to_string(),
-                        i18n::status_error(lang),
-                    );
-                } else {
-                    self.bar.begin_thinking(i18n::status_thinking(lang));
-                }
-            }
-            None => {
-                if self.backend_online {
-                    self.bar.begin_thinking(i18n::status_thinking(lang));
-                } else {
-                    self.bar
-                        .error(i18n::offline_message(lang), i18n::status_error(lang));
-                }
-            }
-        }
-        let _ = (epoch, guard);
+        self.submit_inner(raw);
     }
 
-    fn dispatch_action(
-        &mut self,
-        action: sky_core::Action,
-        guard: sky_core::EpochGuard,
-        now: Instant,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        if self.overlay.apply_action(&action, now) {
-            let latency = self.overlay.last_update_latency_us().unwrap_or(0);
-            self.last_action_latency_us = Some(latency);
-            self.parser.completed(&action);
-            self.bar.answer(
-                describe_action(&action),
-                i18n::status_done(self.settings.language),
-            );
-            crate::services::log::log_event(
-                "overlay_update",
-                serde_json::json!({
-                    "latency_us": latency,
-                    "generation": self.overlay.generation(),
-                    "action": action.name(),
-                }),
-            );
-            cx.notify();
-            return;
-        }
-        if matches!(action, sky_core::Action::Record { .. }) && !self.settings.record_enabled {
-            self.bar.error(
-                "Screen recording is off — enable it in Settings",
-                i18n::status_error(self.settings.language),
-            );
-            cx.notify();
-            return;
-        }
-        self.bar
-            .begin_thinking(i18n::status_thinking(self.settings.language));
-        let epoch = guard.epoch();
-        let queue = self.queue.clone();
-        let driver = self.driver.clone();
-        let action2 = action.clone();
-        spawn_worker(queue, move || {
-            let started = Instant::now();
-            let result = execute_driver_action(driver.as_ref(), &action2, &guard);
-            AppEvent::ActionResult {
-                epoch,
-                action: action2,
-                result,
-                elapsed_us: started.elapsed().as_micros().min(u64::MAX as u128) as u64,
-            }
-        });
-        crate::services::log::log_event(
-            "action_dispatch",
-            serde_json::json!({"action": action.name(), "epoch": epoch}),
-        );
-    }
-
-    /// Cancel current work, cancel pending review, clear marks. Bumps epoch.
-    pub fn stop_internal(&mut self, now: Instant, cx: &mut gpui::Context<Self>) {
+    /// Cancel current work, wake any pending approval, cancel pending review,
+    /// clear marks and reset the agent parser. Bumps the session epoch.
+    fn stop_inner(&mut self, now: Instant, source: &str) -> bool {
         self.session.bump();
         self.review.cancel();
+        self.engine.cancel_approval();
         self.overlay.clear();
-        self.parser.reset();
+        self.engine.reset();
         self.bar
             .stop(now, i18n::status_stopped(self.settings.language));
-        crate::services::log::log_event("stop", serde_json::json!({"source": "stop"}));
+        crate::services::log::log_event("stop", serde_json::json!({"source": source}));
+        true
+    }
+
+    pub fn stop_internal(&mut self, now: Instant, cx: &mut gpui::Context<Self>) {
+        self.stop_inner(now, "stop");
         cx.notify();
     }
 
@@ -365,11 +256,16 @@ impl AppStore {
         self.stop_internal(Instant::now(), cx);
     }
 
+    pub fn stop_no_cx(&mut self) {
+        self.stop_inner(Instant::now(), "stop");
+    }
+
     /// Esc key. Returns what the view should do (hide window etc.).
     pub fn handle_escape(&mut self, now: Instant, cx: &mut gpui::Context<Self>) -> EscAction {
         let has_review = self.review.is_pending();
         if has_review {
             self.review.cancel();
+            self.engine.cancel_approval();
             self.session.bump();
             crate::services::log::log_event("review", serde_json::json!({"decision": "cancel"}));
         }
@@ -381,14 +277,17 @@ impl AppStore {
             EscAction::Stopped => {
                 self.session.bump();
                 self.review.cancel();
+                self.engine.cancel_approval();
                 self.overlay.clear();
+                self.engine.reset();
                 crate::services::log::log_event("stop", serde_json::json!({"source": "escape"}));
             }
             EscAction::Hide => {
                 self.session.bump();
                 self.review.cancel();
+                self.engine.cancel_approval();
                 self.overlay.clear();
-                self.parser.reset();
+                self.engine.reset();
                 self.history.reset_browse();
                 self.input_draft.clear();
                 crate::services::log::log_event(
@@ -403,7 +302,7 @@ impl AppStore {
     }
 
     // ------------------------------------------------------------------
-    // Mic / PTT (honest stub until sky-speech lands)
+    // Mic / PTT (honest disabled state until sky-speech lands in S3)
     // ------------------------------------------------------------------
 
     pub fn toggle_mic(&mut self, cx: &mut gpui::Context<Self>) {
@@ -422,21 +321,184 @@ impl AppStore {
     }
 
     // ------------------------------------------------------------------
-    // Review / approval (Rust-owned; model cannot self-confirm)
+    // Review / approval (Agent guard owns one-shot; UI only reports decision)
     // ------------------------------------------------------------------
 
-    /// Propose a model action; risky actions open the review sheet. Returns
-    /// true if a review is now pending.
-    pub fn propose_model_action(
+    pub fn review_focus_next_internal(&mut self) -> bool {
+        if !self.review.is_pending() {
+            return false;
+        }
+        self.review.focus_next();
+        true
+    }
+
+    pub fn review_focus_next(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.review_focus_next_internal() {
+            cx.notify();
+        }
+    }
+
+    pub fn review_activate_internal(&mut self) -> bool {
+        let Some(pending) = self.review.pending().cloned() else {
+            return false;
+        };
+        let now_ms = now_ms();
+        let lang = self.settings.language;
+        if now_ms >= pending.expires_ms {
+            self.review.expire(now_ms);
+            self.engine
+                .resolve_approval(pending.id, ApprovalDecision::Timeout);
+            self.bar.error(
+                "Approval request timed out — nothing was executed",
+                i18n::status_error(lang),
+            );
+            crate::services::log::log_event("review", serde_json::json!({"decision": "timeout"}));
+            return true;
+        }
+        let decision = self.review.focused_decision();
+        self.review.dismiss();
+        match decision {
+            ApprovalDecision::AllowOnce => {
+                crate::services::log::log_event(
+                    "review",
+                    serde_json::json!({
+                        "decision": "allow_once",
+                        "action": pending.action.name(),
+                    }),
+                );
+                self.engine
+                    .resolve_approval(pending.id, ApprovalDecision::AllowOnce);
+                self.bar.begin_thinking(i18n::status_thinking(lang));
+            }
+            ApprovalDecision::Cancel | ApprovalDecision::Timeout => {
+                crate::services::log::log_event(
+                    "review",
+                    serde_json::json!({
+                        "decision": "cancel",
+                        "action": pending.action.name(),
+                    }),
+                );
+                self.engine
+                    .resolve_approval(pending.id, ApprovalDecision::Cancel);
+                self.session.bump();
+                self.bar.set_idle(i18n::status_stopped(lang));
+            }
+        }
+        true
+    }
+
+    pub fn review_activate(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.review_activate_internal() {
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_review_internal(&mut self) -> bool {
+        let Some(pending) = self.review.pending().cloned() else {
+            return false;
+        };
+        let lang = self.settings.language;
+        self.review.cancel();
+        self.engine
+            .resolve_approval(pending.id, ApprovalDecision::Cancel);
+        self.session.bump();
+        self.bar.set_idle(i18n::status_stopped(lang));
+        crate::services::log::log_event(
+            "review",
+            serde_json::json!({"decision": "cancel", "action": pending.action.name()}),
+        );
+        true
+    }
+
+    pub fn cancel_review(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.cancel_review_internal() {
+            cx.notify();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Events from the production turn worker / IPC
+    // ------------------------------------------------------------------
+
+    pub fn handle_event(
         &mut self,
-        action: sky_core::Action,
+        event: AppEvent,
+        now: Instant,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let now_ms = now_ms();
-        match self.review.propose_model_action(action, now_ms) {
-            Ok(crate::state::ReviewOutcome::NeedsApproval(pending)) => {
-                self.bar
-                    .begin_thinking(i18n::status_waiting_approval(self.settings.language));
+        let changed = self.handle_event_no_cx(event, now);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Drain queued worker events on the foreground. Returns true if any
+    /// UI-visible state changed.
+    pub fn pump_queue(&mut self, now: Instant, cx: &mut gpui::Context<Self>) -> bool {
+        let events = self.queue.drain();
+        let mut changed = false;
+        for event in events {
+            changed |= self.handle_event(event, now, cx);
+        }
+        changed
+    }
+
+    pub fn handle_event_no_cx(&mut self, event: AppEvent, now: Instant) -> bool {
+        let lang = self.settings.language;
+        match event {
+            AppEvent::OverlayUpdate {
+                turn_id,
+                epoch,
+                update,
+                callback_at,
+            } => {
+                if turn_id != self.active_turn || !self.session.is_current(epoch) {
+                    crate::services::log::log_event(
+                        "stale_result_dropped",
+                        serde_json::json!({
+                            "overlay": update.kind(),
+                            "epoch": epoch,
+                            "turn": turn_id,
+                        }),
+                    );
+                    return false;
+                }
+                let kind = update.kind();
+                if self.overlay.apply_update(update, callback_at, now) {
+                    let callback_latency = self.overlay.last_callback_latency_us().unwrap_or(0);
+                    let update_latency = self.overlay.last_update_latency_us().unwrap_or(0);
+                    self.last_action_latency_us = Some(update_latency);
+                    crate::services::log::log_event(
+                        "overlay_update",
+                        serde_json::json!({
+                            "action": kind,
+                            "generation": self.overlay.generation(),
+                            "callback_latency_us": callback_latency,
+                            "update_latency_us": update_latency,
+                        }),
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+            AppEvent::ApprovalRequest {
+                turn_id,
+                epoch,
+                pending,
+            } => {
+                if turn_id != self.active_turn || !self.session.is_current(epoch) {
+                    crate::services::log::log_event(
+                        "stale_result_dropped",
+                        serde_json::json!({
+                            "approval": pending.action.name(),
+                            "epoch": epoch,
+                            "turn": turn_id,
+                        }),
+                    );
+                    return false;
+                }
                 crate::services::log::log_event(
                     "review",
                     serde_json::json!({
@@ -444,153 +506,63 @@ impl AppStore {
                         "action": pending.action.name(),
                     }),
                 );
-                cx.notify();
+                self.review.present_pending(pending);
+                self.bar.begin_thinking(i18n::status_waiting_approval(lang));
                 true
             }
-            Ok(crate::state::ReviewOutcome::ExecuteNow(action)) => {
-                let guard = self.session.guard();
-                self.dispatch_action(action, guard, Instant::now(), cx);
-                false
-            }
-            Err(e) => {
-                self.bar.error(
-                    format!("Rejected unsafe action: {e}"),
-                    i18n::status_error(self.settings.language),
-                );
-                cx.notify();
-                false
-            }
-        }
-    }
-
-    pub fn review_focus_next(&mut self, cx: &mut gpui::Context<Self>) {
-        self.review.focus_next();
-        cx.notify();
-    }
-
-    pub fn review_activate(&mut self, cx: &mut gpui::Context<Self>) {
-        let now_ms = now_ms();
-        match self.review.activate(now_ms) {
-            Ok(Some(action)) => {
-                crate::services::log::log_event(
-                    "review",
-                    serde_json::json!({"decision": "allow_once", "action": action.name()}),
-                );
-                let guard = self.session.guard();
-                self.dispatch_action(action, guard, Instant::now(), cx);
-            }
-            Ok(None) => {
-                crate::services::log::log_event(
-                    "review",
-                    serde_json::json!({"decision": "cancel"}),
-                );
-                self.session.bump();
-                self.bar
-                    .set_idle(i18n::status_stopped(self.settings.language));
-                cx.notify();
-            }
-            Err(e) => {
-                self.bar
-                    .error(e, i18n::status_error(self.settings.language));
-                cx.notify();
-            }
-        }
-    }
-
-    pub fn cancel_review(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.review.is_pending() {
-            self.review.cancel();
-            self.session.bump();
-            self.bar
-                .set_idle(i18n::status_stopped(self.settings.language));
-            crate::services::log::log_event("review", serde_json::json!({"decision": "cancel"}));
-            cx.notify();
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Events from worker threads / IPC
-    // ------------------------------------------------------------------
-
-    /// Apply one background event. Stale epoch results are dropped. Returns
-    /// true if UI-visible state changed.
-    pub fn handle_event(
-        &mut self,
-        event: AppEvent,
-        _now: Instant,
-        cx: &mut gpui::Context<Self>,
-    ) -> bool {
-        let lang = self.settings.language;
-        match event {
-            AppEvent::ActionResult {
+            AppEvent::TurnFinished {
+                turn_id,
                 epoch,
-                action,
-                result,
+                outcome,
                 elapsed_us,
             } => {
-                if !self.session.is_current(epoch) {
+                if turn_id != self.active_turn {
                     crate::services::log::log_event(
                         "stale_result_dropped",
-                        serde_json::json!({"action": action.name(), "epoch": epoch}),
+                        serde_json::json!({"turn": turn_id, "epoch": epoch}),
                     );
                     return false;
                 }
-                self.last_action_latency_us = Some(elapsed_us);
-                match result {
-                    Ok(summary) => {
-                        self.parser.completed(&action);
-                        self.bar.answer(summary, i18n::status_done(lang));
-                        crate::services::log::log_event(
-                            "action_done",
-                            serde_json::json!({
-                                "action": action.name(),
-                                "ok": true,
-                                "latency_us": elapsed_us,
-                            }),
+                match outcome {
+                    Ok(outcome) => {
+                        let fresh = self.session.is_current(epoch);
+                        let terminal_ok = matches!(
+                            outcome.kind,
+                            OutcomeKind::Stopped | OutcomeKind::Cancelled | OutcomeKind::Denied
                         );
+                        if !fresh && !terminal_ok {
+                            crate::services::log::log_event(
+                                "stale_result_dropped",
+                                serde_json::json!({"turn": turn_id, "epoch": epoch}),
+                            );
+                            return false;
+                        }
+                        self.apply_turn_outcome(outcome, elapsed_us)
                     }
                     Err(err) => {
-                        self.bar.error(err.clone(), i18n::status_error(lang));
+                        if !self.session.is_current(epoch) {
+                            crate::services::log::log_event(
+                                "stale_result_dropped",
+                                serde_json::json!({"turn": turn_id, "epoch": epoch}),
+                            );
+                            return false;
+                        }
+                        self.review.cancel();
+                        let message = self.honest_error(&err);
+                        self.bar.error(message, i18n::status_error(lang));
+                        self.completed_turns = self.completed_turns.saturating_add(1);
+                        self.last_turn_kind = None;
                         crate::services::log::log_event(
-                            "action_done",
+                            "turn_done",
                             serde_json::json!({
-                                "action": action.name(),
                                 "ok": false,
-                                "error": err,
                                 "latency_us": elapsed_us,
+                                "turn": turn_id,
                             }),
                         );
+                        true
                     }
                 }
-                cx.notify();
-                true
-            }
-            AppEvent::AssistantResult { epoch, result } => {
-                if !self.session.is_current(epoch) {
-                    crate::services::log::log_event(
-                        "stale_result_dropped",
-                        serde_json::json!({"route": "model", "epoch": epoch}),
-                    );
-                    return false;
-                }
-                match result {
-                    Ok(answer) => {
-                        self.bar.answer(answer, i18n::status_done(lang));
-                        crate::services::log::log_event(
-                            "model_done",
-                            serde_json::json!({"ok": true}),
-                        );
-                    }
-                    Err(err) => {
-                        self.bar.error(err, i18n::status_error(lang));
-                        crate::services::log::log_event(
-                            "model_done",
-                            serde_json::json!({"ok": false}),
-                        );
-                    }
-                }
-                cx.notify();
-                true
             }
             AppEvent::ModelOperation {
                 message,
@@ -602,10 +574,77 @@ impl AppStore {
                     self.refresh_model_status();
                 }
                 crate::services::log::log_event("model_operation", serde_json::json!({"ok": ok}));
-                cx.notify();
                 true
             }
         }
+    }
+
+    fn apply_turn_outcome(&mut self, outcome: TurnOutcome, elapsed_us: u64) -> bool {
+        let lang = self.settings.language;
+        self.last_action_latency_us = Some(elapsed_us);
+        self.completed_turns = self.completed_turns.saturating_add(1);
+        self.last_turn_kind = Some(outcome.kind);
+        let kind = format!("{:?}", outcome.kind).to_lowercase();
+        let log_fields = serde_json::json!({
+            "ok": outcome.kind == OutcomeKind::Done,
+            "kind": kind,
+            "route": outcome.route,
+            "rounds": outcome.rounds,
+            "actions": outcome.actions.len(),
+            "latency_us": elapsed_us,
+        });
+        crate::services::log::log_event("turn_done", log_fields);
+        match outcome.kind {
+            OutcomeKind::Done => {
+                self.review.dismiss();
+                if outcome.answer.is_empty() {
+                    if self.bar.is_busy() {
+                        self.bar.set_idle(i18n::status_done(lang));
+                    }
+                } else {
+                    self.bar.answer(outcome.answer, i18n::status_done(lang));
+                }
+                true
+            }
+            OutcomeKind::Stopped => {
+                self.review.cancel();
+                self.overlay.clear();
+                self.bar.set_idle(i18n::status_stopped(lang));
+                true
+            }
+            OutcomeKind::Cancelled => {
+                self.review.dismiss();
+                if self.bar.is_busy() {
+                    self.review.cancel();
+                    self.overlay.clear();
+                    self.bar.set_idle(i18n::status_stopped(lang));
+                }
+                true
+            }
+            OutcomeKind::Denied => {
+                self.review.dismiss();
+                if self.bar.is_busy() {
+                    let msg = if outcome.answer.is_empty() {
+                        "Action not approved".to_string()
+                    } else {
+                        outcome.answer
+                    };
+                    self.bar.error(msg, i18n::status_error(lang));
+                }
+                true
+            }
+        }
+    }
+
+    fn honest_error(&self, err: &str) -> String {
+        let lower = err.to_lowercase();
+        if lower.contains("offline") || lower.contains("model request failed") {
+            return i18n::offline_message(self.settings.language).to_string();
+        }
+        if lower.contains("record") && !self.settings.record_enabled {
+            return "Screen recording is off — enable it in Settings".to_string();
+        }
+        err.to_string()
     }
 
     /// Periodic UI tick: auto-dismiss overlay marks and expire stale review.
@@ -616,13 +655,22 @@ impl AppStore {
             changed = true;
         }
         let now_ms = now_ms();
-        if self.review.is_pending() && self.review.expire(now_ms) {
-            self.bar.error(
-                "Approval request timed out — nothing was executed",
-                i18n::status_error(self.settings.language),
-            );
-            crate::services::log::log_event("review", serde_json::json!({"decision": "timeout"}));
-            changed = true;
+        if self.review.is_pending() {
+            if let Some(pending) = self.review.pending().cloned() {
+                if self.review.expire(now_ms) {
+                    self.engine
+                        .resolve_approval(pending.id, ApprovalDecision::Timeout);
+                    self.bar.error(
+                        "Approval request timed out — nothing was executed",
+                        i18n::status_error(self.settings.language),
+                    );
+                    crate::services::log::log_event(
+                        "review",
+                        serde_json::json!({"decision": "timeout"}),
+                    );
+                    changed = true;
+                }
+            }
         }
         if changed {
             cx.notify();
@@ -724,7 +772,6 @@ impl AppStore {
         };
         if changed {
             self.save_settings();
-            // Update backend profile label via refresh hook if needed.
             if self.settings_focus == 0 {
                 self.model_operation = None;
             }
@@ -792,13 +839,35 @@ impl AppStore {
         cx.notify();
     }
 
+    fn model_operations_unavailable(&mut self, action: &str, profile: &str) -> bool {
+        let msg = match action {
+            "download" => {
+                format!("Model download is not available in this build yet ({profile})")
+            }
+            "load" => {
+                format!("Starting a local model is not available in this build yet ({profile})")
+            }
+            "stop" => "Stopping a model server is not available in this build yet".to_string(),
+            _ => format!("Model actions are not available in this build yet ({profile})"),
+        };
+        self.model_operation = Some((msg, false));
+        crate::services::log::log_event(
+            "model_operation_unavailable",
+            serde_json::json!({"action": action, "profile": profile}),
+        );
+        true
+    }
+
     /// Primary model button: download when files are missing, load when ready.
-    pub fn settings_model_primary(&mut self, cx: &mut gpui::Context<Self>) {
+    /// Until S2 wires the model service, report an explicit unavailable state.
+    pub fn settings_model_primary_internal(&mut self) -> bool {
         let profile_id = self.settings.model_profile.clone();
+        if !self.model_backend.operations_available() {
+            return self.model_operations_unavailable("primary", &profile_id);
+        }
         let Some(summary) = profile_summary(&self.models, &profile_id) else {
             self.model_operation = Some(("Unknown profile".into(), false));
-            cx.notify();
-            return;
+            return true;
         };
         let ready = summary.model_ids.iter().all(|id| {
             self.model_status
@@ -807,16 +876,24 @@ impl AppStore {
                 .unwrap_or(false)
         });
         if ready {
-            self.settings_load_profile(profile_id, cx);
+            self.settings_load_profile_internal(profile_id)
         } else {
-            self.settings_download_selected(cx);
+            self.settings_download_selected_internal()
         }
     }
 
-    pub fn settings_download_selected(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn settings_model_primary(&mut self, cx: &mut gpui::Context<Self>) {
+        self.settings_model_primary_internal();
+        cx.notify();
+    }
+
+    pub fn settings_download_selected_internal(&mut self) -> bool {
         let profile_id = self.settings.model_profile.clone();
+        if !self.model_backend.operations_available() {
+            return self.model_operations_unavailable("download", &profile_id);
+        }
         let Some(summary) = profile_summary(&self.models, &profile_id) else {
-            return;
+            return false;
         };
         let pending: Vec<String> = summary
             .model_ids
@@ -832,15 +909,14 @@ impl AppStore {
             .collect();
         if pending.is_empty() {
             self.model_operation = Some(("All model files are already on disk".into(), true));
-            cx.notify();
-            return;
+            return true;
         }
         let pending_count = pending.len();
         for id in &pending {
             self.model_status
                 .insert(id.clone(), ModelUiStatus::Downloading);
         }
-        self.model_operation = Some(("Download requested…".into(), true));
+        self.model_operation = Some(("Download in progress…".into(), true));
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
         let models = self.models.clone();
@@ -871,10 +947,18 @@ impl AppStore {
             "model_download_requested",
             serde_json::json!({"count": pending_count, "profile": profile_id}),
         );
+        true
+    }
+
+    pub fn settings_download_selected(&mut self, cx: &mut gpui::Context<Self>) {
+        self.settings_download_selected_internal();
         cx.notify();
     }
 
-    pub fn settings_load_profile(&mut self, profile_id: String, cx: &mut gpui::Context<Self>) {
+    pub fn settings_load_profile_internal(&mut self, profile_id: String) -> bool {
+        if !self.model_backend.operations_available() {
+            return self.model_operations_unavailable("load", &profile_id);
+        }
         self.model_operation = Some(("Starting local model…".into(), true));
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
@@ -891,10 +975,18 @@ impl AppStore {
                 refresh_status: false,
             },
         });
+        true
+    }
+
+    pub fn settings_load_profile(&mut self, profile_id: String, cx: &mut gpui::Context<Self>) {
+        self.settings_load_profile_internal(profile_id);
         cx.notify();
     }
 
-    pub fn settings_stop_model(&mut self, cx: &mut gpui::Context<Self>) {
+    pub fn settings_stop_model_internal(&mut self) -> bool {
+        if !self.model_backend.operations_available() {
+            return self.model_operations_unavailable("stop", "");
+        }
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
         spawn_worker(queue, move || match backend.stop() {
@@ -909,6 +1001,11 @@ impl AppStore {
                 refresh_status: false,
             },
         });
+        true
+    }
+
+    pub fn settings_stop_model(&mut self, cx: &mut gpui::Context<Self>) {
+        self.settings_stop_model_internal();
         cx.notify();
     }
 
@@ -975,52 +1072,107 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::{LocalModelBackend, LocalModelHttpBackend};
+    use crate::services::{LocalModelBackend, ModelBackend};
+    use sky_agent::ChatModelAdapter;
+    use sky_core::Action;
     use sky_core::Settings;
-    use sky_platform::{FakeDriver, PlatformDriver};
-    use std::sync::Arc;
+    use sky_model::{ChatModel, ChatRequest, ChatResponse, FakeChatModel, FakeReply};
+    use sky_platform::{FakeDriver, Frame, PlatformDriver, RecordedAction};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    fn store_with(backend_online: bool) -> (AppStore, Arc<FakeDriver>) {
-        let driver = Arc::new(FakeDriver::new());
-        let models = ModelsConfig::embedded().unwrap();
+    fn temp_settings_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sky-app-store-test-{}-{}",
+            "sky-app-store-test-{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let settings_path = dir.join("settings.json");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join("settings.json")
+    }
+
+    fn store_with_chat(chat: Arc<dyn ChatModel>, configured: bool) -> (AppStore, Arc<FakeDriver>) {
+        let driver = Arc::new(FakeDriver::new());
+        let adapter: Arc<dyn sky_agent::AgentModel> = Arc::new(ChatModelAdapter::new(chat));
         let settings = Settings {
             onboarding_done: true,
             ..Default::default()
         };
-        let backend: Arc<dyn AssistantBackend> = if backend_online {
-            Arc::new(LocalModelHttpBackend::from_env("linux_fast"))
-        } else {
-            Arc::new(LocalModelHttpBackend::with_port(1, "linux_fast"))
+        let queue = EventQueue::new();
+        let engine = TurnEngine::spawn(
+            adapter,
+            driver.clone(),
+            agent_settings(&settings),
+            queue.clone(),
+            crate::services::UiWake::none(),
+        );
+        let models = ModelsConfig::embedded().unwrap();
+        let model_info = ModelInfo {
+            configured,
+            label: "Local · linux_fast (test)".into(),
         };
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-app-no-models"),
         ));
         let store = AppStore::new(
             settings,
-            settings_path,
+            temp_settings_path("store"),
             models,
             driver.clone() as Arc<dyn PlatformDriver>,
-            backend,
+            engine,
+            model_info,
             model_backend,
-            EventQueue::new(),
+            queue,
         );
         (store, driver)
     }
 
+    fn offline_fake() -> Arc<dyn ChatModel> {
+        Arc::new(FakeChatModel::new(vec![FakeReply::error(
+            "Local model offline — fast commands still work",
+        )]))
+    }
+
+    fn fake_chat(replies: Vec<FakeReply>) -> Arc<FakeChatModel> {
+        Arc::new(FakeChatModel::new(replies))
+    }
+
+    fn pump_until<F>(store: &mut AppStore, mut pred: F)
+    where
+        F: FnMut(&AppStore) -> bool,
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let events = store.queue.drain();
+            for event in events {
+                store.handle_event_no_cx(event, Instant::now());
+            }
+            if pred(store) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for store state (phase={:?}, error={:?}, review={})",
+                store.bar.phase,
+                store.bar.error,
+                store.review.is_pending()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
-    fn label_hello_fast_path_updates_overlay_with_latency() {
-        let (mut store, _driver) = store_with(true);
+    fn production_path_label_hello_fast_path_uses_agent_with_zero_model_or_capture() {
+        let fake = fake_chat(vec![]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
         store.submit_text_no_cx("label Hello");
-        assert_eq!(store.bar.phase, BarPhase::Answer);
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
         assert_eq!(store.overlay.marks().len(), 1);
         assert_eq!(
             store.overlay.marks()[0],
@@ -1030,63 +1182,198 @@ mod tests {
                 y: 400.0
             }
         );
-        let latency = store.overlay.last_update_latency_us().unwrap();
-        assert!(
-            latency < 15_000,
-            "in-app latency {latency}us should be well under 15ms"
-        );
+        assert_eq!(fake.call_count(), 0, "fast path must not call model");
+        assert_eq!(driver.capture_count(), 0);
+        assert_eq!(store.last_turn_kind, Some(OutcomeKind::Done));
+        let callback = store.overlay.last_callback_latency_us().unwrap();
+        let update = store.overlay.last_update_latency_us().unwrap();
+        assert!(callback < 15_000, "overlay callback latency {callback}us");
+        assert!(update < 20_000, "overlay update latency {update}us");
+        assert_eq!(store.bar.error, "");
     }
 
     #[test]
-    fn unmatched_request_is_honestly_offline_never_fake_success() {
-        let (mut store, _driver) = store_with(true);
+    fn production_path_scroll_executes_through_driver_with_zero_model() {
+        let fake = fake_chat(vec![]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
+        store.submit_text_no_cx("scroll down");
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert_eq!(fake.call_count(), 0);
+        assert_eq!(driver.capture_count(), 0);
+        assert!(driver.actions().contains(&RecordedAction::Scroll(600)));
+        assert_eq!(store.bar.phase, BarPhase::Answer);
+    }
+
+    #[test]
+    fn production_path_model_chat_routes_through_agent_chat_model_adapter() {
+        let fake = fake_chat(vec![FakeReply::text("Hello from the local model.")]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
+        store.submit_text_no_cx("hello there");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(store.bar.answer, "Hello from the local model.");
+        assert_eq!(driver.capture_count(), 0);
+        let req = &fake.requests()[0];
+        // System prompt comes from sky-agent prompt.rs; no raw app prompt.
+        assert!(matches!(req.messages[0].role, sky_model::Role::System));
+        assert!(!req.messages.is_empty());
+        let user_text: String = req.messages[1]
+            .content
+            .iter()
+            .filter_map(|p| match p {
+                sky_model::ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(user_text.contains("hello there"));
+        assert!(req.response_format.is_none(), "Chat route sends no schema");
+    }
+
+    #[test]
+    fn production_path_review_allow_once_executes_exactly_once() {
+        let fake = fake_chat(vec![
+            FakeReply::text(
+                serde_json::json!({
+                    "steps": [{"action": "click", "x": 500, "y": 500}]
+                })
+                .to_string(),
+            ),
+            FakeReply::text(serde_json::json!({"answer": "Clicked."}).to_string()),
+        ]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        store.submit_text_no_cx("click the Save button");
+        pump_until(&mut store, |s| s.review.is_pending());
+        assert_eq!(
+            store.review.pending().unwrap().action,
+            Action::Click {
+                x: Some(500.0),
+                y: Some(500.0)
+            }
+        );
+        assert_eq!(store.bar.phase, BarPhase::Thinking);
+        assert_eq!(store.review.focus(), crate::state::ReviewFocus::AllowOnce);
+        // Model cannot self-confirm; nothing executed before Allow once.
+        assert!(driver.actions().is_empty());
+        assert!(store.review_activate_internal());
+        assert!(!store.review.is_pending());
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert_eq!(
+            driver.actions(),
+            vec![RecordedAction::Click {
+                kind: sky_platform::ClickKind::Left,
+                at: Some((500, 500))
+            }]
+        );
+        assert_eq!(
+            driver.capture_count(),
+            2,
+            "initial + fresh verification frame"
+        );
+        assert_eq!(fake.call_count(), 2);
+        // One-shot: a second activation does nothing and cannot re-execute.
+        assert!(!store.review_activate_internal());
+        assert_eq!(driver.actions().len(), 1);
+    }
+
+    #[test]
+    fn production_path_review_cancel_executes_nothing() {
+        let fake = fake_chat(vec![FakeReply::text(
+            serde_json::json!({
+                "steps": [{"action": "type", "text": "hello"}]
+            })
+            .to_string(),
+        )]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        store.submit_text_no_cx("fill in the field with hello on screen");
+        pump_until(&mut store, |s| s.review.is_pending());
+        assert!(store.cancel_review_internal());
+        assert!(!store.review.is_pending());
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert_eq!(store.last_turn_kind, Some(OutcomeKind::Denied));
+        assert!(driver.actions().is_empty());
+        assert_eq!(fake.call_count(), 1);
+        assert!(!store.review_activate_internal());
+    }
+
+    #[test]
+    fn production_path_stop_fast_command_clears_overlay_and_bumps_epoch() {
+        let fake = fake_chat(vec![]);
+        let (mut store, _driver) = store_with_chat(fake.clone(), true);
+        store.submit_text_no_cx("label Hello");
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert_eq!(store.overlay.marks().len(), 1);
+        let before = store.session.current();
+        store.submit_text_no_cx("stop");
+        pump_until(&mut store, |s| s.completed_turns >= 2);
+        assert!(store.session.current() > before);
+        assert!(store.overlay.marks().is_empty());
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        assert_eq!(fake.call_count(), 0);
+    }
+
+    #[test]
+    fn offline_model_route_fails_honestly_never_fake_success() {
+        let (mut store, driver) = store_with_chat(offline_fake(), false);
         assert!(!store.backend_online);
-        store.submit_text_no_cx("summarize this screen");
-        assert_eq!(store.bar.phase, BarPhase::Error);
+        store.submit_text_no_cx("summarize this");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Error
+        });
         assert!(store.bar.error.contains("Local model offline"));
         assert!(store.bar.answer.is_empty());
         assert!(store.overlay.marks().is_empty());
+        assert!(driver.actions().is_empty());
+        assert_eq!(driver.capture_count(), 0);
     }
 
     #[test]
-    fn stop_clears_answer_and_bumps_epoch() {
-        let (mut store, _driver) = store_with(true);
-        store.submit_text_no_cx("label Hello");
-        let epoch = store.session.current();
-        // Direct state stop via same logic as stop_internal without cx.
-        store.session.bump();
-        store.review.cancel();
-        store.overlay.clear();
-        store.parser.reset();
-        store.bar.stop(Instant::now(), "Stopped");
-        assert_eq!(store.bar.phase, BarPhase::Idle);
-        assert!(!store.session.is_current(epoch));
-        assert!(store.overlay.marks().is_empty());
-    }
-
-    #[test]
-    fn unmatched_request_does_not_call_driver() {
-        let (mut store, driver) = store_with(true);
+    fn unmatched_request_does_not_call_driver_or_capture() {
+        let (mut store, driver) = store_with_chat(offline_fake(), false);
         store.submit_text_no_cx("hello there");
+        pump_until(&mut store, |s| s.completed_turns >= 1);
         assert_eq!(store.bar.phase, BarPhase::Error);
         assert!(driver.actions().is_empty());
         assert_eq!(driver.capture_count(), 0);
     }
 
     #[test]
+    fn stop_clears_answer_and_bumps_epoch() {
+        let fake = fake_chat(vec![]);
+        let (mut store, _driver) = store_with_chat(fake, true);
+        store.submit_text_no_cx("label Hello");
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        let epoch = store.session.current();
+        store.stop_no_cx();
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        assert!(!store.session.is_current(epoch));
+        assert!(store.overlay.marks().is_empty());
+    }
+
+    #[test]
     fn record_is_opt_in_and_does_not_execute_when_disabled() {
-        let (mut store, _driver) = store_with(true);
+        let fake = fake_chat(vec![]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
         assert!(!store.settings.record_enabled);
         store.submit_text_no_cx("record 3");
-        assert_eq!(store.bar.phase, BarPhase::Error);
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Error
+        });
         assert!(store.bar.error.to_lowercase().contains("recording"));
+        assert!(driver.actions().is_empty());
+        assert_eq!(fake.call_count(), 0);
     }
 
     #[test]
     fn review_state_is_rust_owned_and_approves_once() {
-        let (mut store, _driver) = store_with(true);
+        let (mut store, _driver) = store_with_chat(offline_fake(), true);
         store.settings.record_enabled = false;
-        // propose_model_action requires Context; exercise the review store directly.
         let now_ms = 1_000;
         let out = store
             .review
@@ -1098,7 +1385,10 @@ mod tests {
                 now_ms,
             )
             .unwrap();
-        assert!(matches!(out, crate::state::ReviewOutcome::NeedsApproval(_)));
+        assert!(matches!(
+            out,
+            crate::state::review::ReviewOutcome::NeedsApproval(_)
+        ));
         store.bar.begin_thinking("Waiting for your approval…");
         let action = store.review.approve_once(1_500).unwrap();
         assert_eq!(
@@ -1112,14 +1402,146 @@ mod tests {
     }
 
     #[test]
+    fn model_download_load_stop_are_honestly_unavailable() {
+        let (mut store, _driver) = store_with_chat(offline_fake(), false);
+        assert!(!store.model_operations_available());
+        assert!(store.settings_download_selected_internal());
+        let (msg, ok) = store.model_operation.clone().unwrap();
+        assert!(!ok);
+        assert!(msg.contains("not available"));
+        assert!(store
+            .model_status
+            .values()
+            .all(|s| *s != ModelUiStatus::Downloading));
+        assert!(store.settings_load_profile_internal("linux_fast".to_string()));
+        let (msg, ok) = store.model_operation.clone().unwrap();
+        assert!(!ok);
+        assert!(msg.contains("not available"));
+        assert!(store.settings_stop_model_internal());
+        let (msg, ok) = store.model_operation.clone().unwrap();
+        assert!(!ok);
+        assert!(msg.contains("not available"));
+        assert!(store.settings_model_primary_internal());
+        let (msg, ok) = store.model_operation.clone().unwrap();
+        assert!(!ok);
+        assert!(msg.contains("not available"));
+    }
+
+    #[test]
     fn window_sizes_follow_view_and_result_state() {
-        let (mut store, _driver) = store_with(true);
+        let fake = fake_chat(vec![]);
+        let (mut store, _driver) = store_with_chat(fake, true);
         assert_eq!(store.desired_window_size(), (380.0, 64.0));
         store.submit_text_no_cx("label Hello");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
         assert_eq!(store.desired_window_size(), (380.0, 132.0));
         store.view = ViewMode::Settings;
         assert_eq!(store.desired_window_size(), (620.0, 640.0));
         store.view = ViewMode::Onboarding;
         assert_eq!(store.desired_window_size(), (560.0, 540.0));
+    }
+
+    // Blocking fake ChatModel used to verify cancellation through ChatModelAdapter.
+    struct BlockingChatModel {
+        started: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl ChatModel for BlockingChatModel {
+        fn model_name(&self) -> &str {
+            "fake-blocking"
+        }
+
+        fn chat(
+            &self,
+            _request: &ChatRequest,
+            cancel: &(dyn Fn() -> bool + Send + Sync),
+            _on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ChatResponse, sky_core::SkyError> {
+            let (lock, cv) = &*self.started;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+            loop {
+                if cancel() {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    return Err(sky_core::SkyError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    #[test]
+    fn production_path_stop_cancels_inflight_model_turn_via_epoch() {
+        let started = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let model = Arc::new(BlockingChatModel {
+            started: started.clone(),
+            cancelled: cancelled.clone(),
+        });
+        let (mut store, driver) = store_with_chat(model, true);
+        let epoch_before = store.session.current();
+        store.submit_text_no_cx("hello there");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        {
+            let (lock, cv) = &*started;
+            let mut running = lock.lock().unwrap();
+            while !*running {
+                let (g, res) = cv.wait_timeout(running, Duration::from_millis(10)).unwrap();
+                running = g;
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let _ = res;
+            }
+            assert!(*running, "model call did not start");
+        }
+        store.stop_no_cx();
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert!(store.session.current() > epoch_before);
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        assert_eq!(store.bar.answer, "");
+        assert!(driver.actions().is_empty());
+        assert_eq!(driver.capture_count(), 0);
+    }
+
+    #[test]
+    fn new_submission_drops_stale_turn_result() {
+        let started = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let model = Arc::new(BlockingChatModel {
+            started: started.clone(),
+            cancelled: cancelled.clone(),
+        });
+        let (mut store, _driver) = store_with_chat(model, true);
+        store.submit_text_no_cx("hello there");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (lock, cv) = &*started;
+        let mut running = lock.lock().unwrap();
+        while !*running && Instant::now() < deadline {
+            let (g, _) = cv.wait_timeout(running, Duration::from_millis(10)).unwrap();
+            running = g;
+        }
+        assert!(*running, "model call did not start");
+        drop(running);
+        // Second submit bumps session; old model cancels and its finished event
+        // must not overwrite the new turn's result.
+        store.submit_text_no_cx("label New");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert_eq!(store.bar.answer, "Label shown");
+        assert_eq!(
+            store.overlay.marks()[0],
+            crate::state::overlay::Mark::Label {
+                text: "New".into(),
+                x: 500.0,
+                y: 400.0
+            }
+        );
     }
 }

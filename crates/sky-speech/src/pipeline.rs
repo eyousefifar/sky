@@ -10,9 +10,10 @@ use crate::endpointer::{EndpointEvent, Endpointer, EndpointerConfig};
 use crate::pcm::{AudioBlock, PcmAudio};
 use sky_core::Session;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineEvent {
@@ -49,23 +50,6 @@ struct PendingEarly {
 impl PendingEarly {
     fn cancel_only(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-    }
-
-    /// Join the worker (if still running) and return its outcome. A cancelled
-    /// worker simply returns without sending, so this is not called on
-    /// discarded attempts.
-    fn collect(self) -> Result<AsrResult, String> {
-        let joined = self.join.join();
-        if joined.is_err() {
-            return Err("early ASR thread panicked".into());
-        }
-        match self.rx.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => Err("early ASR produced no result".into()),
-            Err(TryRecvError::Disconnected) => {
-                Err("early ASR thread exited without a result".into())
-            }
-        }
     }
 }
 
@@ -286,8 +270,38 @@ impl SpeechPipeline {
 
         if early_pending {
             if let Some(pending) = self.pending.take() {
-                let attempt = pending.attempt;
-                let outcome = pending.collect();
+                let PendingEarly {
+                    attempt,
+                    cancel,
+                    rx,
+                    join,
+                } = pending;
+                // Await the in-flight early result, but stay responsive to an
+                // external Stop/barge-in epoch bump instead of blocking on a
+                // slow engine until its timeout.
+                let outcome = loop {
+                    if !self.session.is_current(turn_epoch) {
+                        cancel.store(true, Ordering::SeqCst);
+                        self.cancelled.push(CancelledThread { cancel, join });
+                        self.reap_cancelled();
+                        return;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(5)) {
+                        Ok(result) => {
+                            if join.join().is_err() {
+                                break Err("early ASR thread panicked".to_string());
+                            }
+                            break result;
+                        }
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            if join.join().is_err() {
+                                break Err("early ASR thread panicked".to_string());
+                            }
+                            break Err("early ASR produced no result".to_string());
+                        }
+                    }
+                };
                 if !self.session.is_current(turn_epoch) {
                     return;
                 }
@@ -795,6 +809,52 @@ mod tests {
         // Drop joined the worker: it is no longer in flight.
         assert_eq!(fake.in_flight(), 0);
         assert_eq!(fake.completed_calls(), 1);
+    }
+
+    #[test]
+    fn external_bump_while_awaiting_early_does_not_block_or_emit_transcript() {
+        let fake = Arc::new(FakeAsr::new());
+        let gate = FakeGate::new();
+        fake.push_gated(AsrResult::new("LATE", Some("en"), 0), gate.clone());
+        let session = Session::new();
+        let mut pipeline = SpeechPipeline::new(
+            fake.clone(),
+            AsrOptions::default(),
+            EndpointerConfig::default(),
+            session.clone(),
+        );
+        pipeline.push_blocks(&vec![loud(); 4]);
+        pipeline.push_blocks(&vec![quiet(); 6]);
+        assert!(fake.wait_for_calls(1, Duration::from_secs(2)));
+        assert!(gate.wait_entered(Duration::from_secs(2)));
+        pipeline.push_blocks(&vec![quiet(); 6]);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let events = pipeline.push(&quiet());
+            let _ = done_tx.send((
+                events,
+                pipeline.last_transcript().cloned(),
+                pipeline.last_used_early(),
+                pipeline.is_active(),
+            ));
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // Let the push reach the finalize wait, then bump the shared epoch.
+        thread::sleep(Duration::from_millis(25));
+        session.bump();
+        let (events, last, used_early, active) = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("push must return promptly after external epoch bump");
+        assert!(events.is_empty());
+        assert!(last.is_none());
+        assert!(used_early.is_none());
+        assert!(!active);
+        gate.release();
+        assert!(fake.wait_idle(Duration::from_secs(2)));
+        worker.join().unwrap();
     }
 
     #[test]

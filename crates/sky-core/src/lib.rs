@@ -13,7 +13,7 @@ pub mod session;
 pub use action::{
     action_json_schema, canonical_app, is_known_app, is_safe_key, mutates, needs_review,
     point_json_schema, validate_action, validate_chord, validate_steps, Action, ActionError,
-    MAX_STEPS, MAX_TEXT_CHARS,
+    MAX_ANSWER_CHARS, MAX_STEPS, MAX_TEXT_CHARS,
 };
 pub use config::{
     load_models_toml, parse_models_toml, ModelFile, ModelRole, ModelSpec, ModelsConfig, Profile,

@@ -18,5 +18,5 @@ pub use provider::{
 };
 pub use server::{
     find_llama_server, model_installed, server_args, LlamaServer, LlamaServerConfig, LoadedModel,
-    ModelService, ModelState,
+    MetadataVerification, ModelService, ModelState, VramWaitOutcome,
 };

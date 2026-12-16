@@ -15,10 +15,11 @@ mod ui;
 
 use clap::Parser;
 use cli::Cli;
+use futures::StreamExt;
 use gpui::{App, AppContext, QuitMode};
 use gpui_platform::application;
 use services::events::EventQueue;
-use services::{AssistantBackend, LocalModelBackend, LocalModelHttpBackend, ModelBackend};
+use services::{LocalModelBackend, ModelBackend};
 use sky_core::{ModelsConfig, Settings};
 use sky_platform::{IpcClient, IpcCommand, IpcServer, PlatformDriver};
 use std::path::PathBuf;
@@ -138,16 +139,26 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
     let models = load_models();
     let driver: Arc<dyn PlatformDriver> = sky_platform::detect();
     let profile = settings.model_profile.clone();
-    let backend: Arc<dyn AssistantBackend> = Arc::new(LocalModelHttpBackend::from_env(profile));
     let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::from_env());
     let queue = EventQueue::new();
+    let (wake_tx, wake_rx) = futures::channel::mpsc::unbounded::<()>();
+    let wake = services::UiWake::new(cx.foreground_executor().to_send(), wake_tx);
+    let (agent_model, model_info) = services::production_agent_model(&profile, &models);
+    let engine = services::TurnEngine::spawn(
+        agent_model,
+        driver.clone(),
+        services::agent_settings(&settings),
+        queue.clone(),
+        wake,
+    );
     let store_entity = cx.new(|_cx| {
         AppStore::new(
             settings,
             settings_path,
             models,
             driver,
-            backend,
+            engine,
+            model_info,
             model_backend,
             queue.clone(),
         )
@@ -164,10 +175,14 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
 
     cx.spawn(async move |cx| {
         let mut last_tick = Instant::now();
+        let mut wake_rx = wake_rx;
         loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(20))
-                .await;
+            {
+                let timer = cx.background_executor().timer(Duration::from_millis(20));
+                let wake = wake_rx.next();
+                futures::pin_mut!(timer, wake);
+                let _ = futures::future::select(timer, wake).await;
+            }
 
             let mut commands = Vec::new();
             if let Ok(guard) = ipc_for_loop.try_lock() {

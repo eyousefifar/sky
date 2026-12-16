@@ -28,9 +28,10 @@ facts (what is installed/downloaded on this box) live in `STATE.md`.
 |---|---|---|
 | `SKY_CONFIG_DIR` | Settings dir | `${XDG_CONFIG_HOME:-~/.config}/sky` |
 | `SKY_MODEL_DIR` | Model cache root | `${XDG_CACHE_HOME:-~/.cache}/sky/models` |
-| `SKY_MODEL_PORT` | Loopback llama-server port used by current app HTTP adapter | unset |
+| `SKY_MODEL_PORT` | Loopback llama-server port used by `LocalChatModel`/`ChatModelAdapter` | unset |
 | `SKY_LLAMA_SERVER` | llama-server binary path | `~/.local/bin`, `/usr/local/bin`, PATH |
 | `XDG_RUNTIME_DIR` | IPC socket dir (`sky.sock`) | `/tmp` fallback |
+| `SKY_SPEECH_*` | ASR/TTS engine config/factory keys (see `docs/contracts/speech.md` R-SPEECH-7) | unset (explicit config required) |
 | `SKY_LIVE` | Gate live tests | unset |
 
 ## Build & verify
@@ -40,7 +41,7 @@ source "$HOME/.local/sky-sysroot/env.sh" 2>/dev/null || true  # local GPUI deps 
 scripts/check-docs.sh          # fast docs/manifest validation
 scripts/verify.sh              # fmt + clippy + tests + deterministic evals
 cargo run -p sky-platform --example sky-probe   # capability JSON
-cargo run -p sky                 # GPUI app (graphical session required)
+cargo run -p sky-app --bin sky   # GPUI app (graphical session required)
 ```
 
 ## Model cache layout & checksum

@@ -76,6 +76,31 @@ pub fn manifest_for(cfg: &ModelsConfig, model_id: &str) -> Result<DownloadManife
                     f.name
                 )));
             }
+            if !f.size_mib.is_finite() || f.size_mib <= 0.0 || f.size_bytes == 0 {
+                return Err(SkyError::Config(format!(
+                    "model '{model_id}' file '{}' has invalid size",
+                    f.name
+                )));
+            }
+            let size_bytes = f.size_bytes;
+            let sha256 = f
+                .sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    SkyError::Config(format!(
+                        "model '{model_id}' file '{}' is missing required sha256",
+                        f.name
+                    ))
+                })?;
+            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(SkyError::Config(format!(
+                    "model '{model_id}' file '{}' has invalid sha256",
+                    f.name
+                )));
+            }
+            let sha256 = sha256.to_ascii_lowercase();
             let role = match f.role {
                 sky_core::config::FileRole::Model => "model",
                 sky_core::config::FileRole::Mmproj => "mmproj",
@@ -88,8 +113,8 @@ pub fn manifest_for(cfg: &ModelsConfig, model_id: &str) -> Result<DownloadManife
                 role: role.to_string(),
                 repo,
                 url,
-                size_bytes: (f.size_mib * 1024.0 * 1024.0).round() as u64,
-                sha256: f.sha256.clone(),
+                size_bytes,
+                sha256: Some(sha256),
             })
         })
         .collect::<Result<Vec<_>, SkyError>>()?;
@@ -100,13 +125,25 @@ pub fn manifest_for(cfg: &ModelsConfig, model_id: &str) -> Result<DownloadManife
 }
 
 fn validate_download_url(url: &str) -> Result<(), SkyError> {
-    if url.starts_with("https://") {
+    if let Some(rest) = url.strip_prefix("https://") {
+        // Downloads from Hugging Face use https; keep the same strictness as
+        // loopback URLs (no credentials, query, fragment, or control chars).
+        if rest.is_empty()
+            || rest.starts_with('/')
+            || rest.contains('@')
+            || rest.contains('?')
+            || rest.contains('#')
+            || rest.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(SkyError::Backend(format!(
+                "unsupported download URL: {url}"
+            )));
+        }
         return Ok(());
     }
-    for prefix in ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"] {
-        if url.starts_with(prefix) {
-            return Ok(());
-        }
+    if url.starts_with("http://") {
+        crate::http::validate_loopback_url(url)?;
+        return Ok(());
     }
     Err(SkyError::Backend(format!(
         "unsupported download URL: {url}"
@@ -187,47 +224,64 @@ pub fn download_file(
 ) -> Result<PathBuf, SkyError> {
     validate_download_url(url)?;
     if dest.is_file() {
-        let ok = match expected_sha256 {
-            Some(hash) => sha256_file(dest)
-                .map(|h| h.eq_ignore_ascii_case(hash))
-                .unwrap_or(false),
-            None => match expected_size {
-                Some(size) => std::fs::metadata(dest)
+        let ok = match (expected_sha256, expected_size) {
+            (Some(hash), Some(size)) => {
+                std::fs::metadata(dest)
                     .map(|m| m.len() == size)
-                    .unwrap_or(false),
-                None => false,
-            },
+                    .unwrap_or(false)
+                    && sha256_file(dest)
+                        .map(|h| h.eq_ignore_ascii_case(hash.trim()))
+                        .unwrap_or(false)
+            }
+            (Some(hash), None) => sha256_file(dest)
+                .map(|h| h.eq_ignore_ascii_case(hash.trim()))
+                .unwrap_or(false),
+            (None, Some(size)) => std::fs::metadata(dest)
+                .map(|m| m.len() == size)
+                .unwrap_or(false),
+            (None, None) => false,
         };
         if ok {
             return Ok(dest.to_path_buf());
         }
+        // A stale/corrupt destination must not survive a failed re-download.
+        let _ = std::fs::remove_file(dest);
     }
     let agent = ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
         .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| SkyError::Backend(format!("download failed: {e}")))?;
+    let response = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            let note = if (300..400).contains(&code) {
+                " (redirects are not allowed)"
+            } else {
+                ""
+            };
+            return Err(SkyError::Backend(format!("download HTTP {code}{note}")));
+        }
+        Err(e) => return Err(SkyError::Backend(format!("download failed: {e}"))),
+    };
     if response.status() != 200 {
-        return Err(SkyError::Backend(format!(
-            "download HTTP {}",
-            response.status()
-        )));
+        let code = response.status();
+        let note = if (300..400).contains(&code) {
+            " (redirects are not allowed)"
+        } else {
+            ""
+        };
+        return Err(SkyError::Backend(format!("download HTTP {code}{note}")));
     }
-    let len = response
-        .header("content-length")
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or(expected_size);
+    // The manifest size is authoritative; only fall back to the server header
+    // when the caller did not supply an expected size.
+    let len = expected_size.or_else(|| {
+        response
+            .header("content-length")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    });
     let mut reader = response.into_reader();
-    download_stream(
-        &mut reader,
-        dest,
-        expected_sha256,
-        len.or(expected_size),
-        progress,
-    )?;
+    download_stream(&mut reader, dest, expected_sha256, len, progress)?;
     Ok(dest.to_path_buf())
 }
 
@@ -254,10 +308,16 @@ pub fn download_model(
     };
     for f in manifest.files {
         let dest = model_path_in(dir, model_id, &f.name);
+        let sha256 = f.sha256.as_deref().ok_or_else(|| {
+            SkyError::Config(format!(
+                "model '{model_id}' file '{}' is missing required sha256",
+                f.name
+            ))
+        })?;
         let path = download_file(
             &f.url,
             &dest,
-            f.sha256.as_deref(),
+            Some(sha256),
             Some(f.size_bytes),
             Some(&mut forward),
         )?;
@@ -272,7 +332,11 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    fn spawn_http(body: &'static [u8], status: &'static str) -> (String, mpsc::Receiver<()>) {
+    fn spawn_http_response(
+        body: &'static [u8],
+        status: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, mpsc::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -281,7 +345,7 @@ mod tests {
                 let mut buf = [0u8; 2048];
                 let _ = stream.read(&mut buf);
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
@@ -291,6 +355,14 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}/model.gguf"), rx)
+    }
+
+    fn spawn_http(body: &'static [u8], status: &'static str) -> (String, mpsc::Receiver<()>) {
+        spawn_http_response(body, status, "")
+    }
+
+    fn parse_models(text: &str) -> ModelsConfig {
+        sky_core::config::parse_models_toml(text).unwrap()
     }
 
     #[test]
@@ -306,7 +378,96 @@ mod tests {
             "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-Q4_K_M.gguf"
         );
         assert!(m.files[0].size_bytes > 1_000_000_000);
+        assert!(m.files[0].sha256.is_some());
+        assert!(m.files[1].sha256.is_some());
         assert!(manifest_for(&cfg, "missing").is_err());
+    }
+
+    #[test]
+    fn manifest_for_requires_sha256_on_every_file() {
+        let cfg = parse_models(
+            r#"
+schema = 1
+[serving]
+runtime = "x"
+[models.unhashed]
+title = "Unhashed"
+role = "text"
+license = "MIT"
+hf_repo = "example/model"
+files = [{ name = "a.gguf", size_mib = 1.5, size_bytes = 1572864, role = "model" }]
+[profiles.p]
+model = "unhashed"
+"#,
+        );
+        let err = manifest_for(&cfg, "unhashed").unwrap_err();
+        assert!(err.to_string().contains("sha256"), "{err}");
+        assert!(matches!(err, SkyError::Config(_)));
+
+        let cfg_one_missing = parse_models(
+            r#"
+schema = 1
+[serving]
+runtime = "x"
+[models.mixed]
+title = "Mixed"
+role = "text"
+license = "MIT"
+hf_repo = "example/model"
+files = [
+  { name = "a.gguf", size_mib = 1.5, size_bytes = 1572864, role = "model", sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  { name = "b.gguf", size_mib = 2.0, size_bytes = 2097152, role = "draft" },
+]
+[profiles.p]
+model = "mixed"
+"#,
+        );
+        let err = manifest_for(&cfg_one_missing, "mixed").unwrap_err();
+        assert!(err.to_string().contains("b.gguf"), "{err}");
+        assert!(err.to_string().contains("sha256"), "{err}");
+    }
+
+    #[test]
+    fn manifest_rejects_empty_files_and_bad_hash() {
+        let mut cfg = parse_models(
+            r#"
+schema = 1
+[serving]
+runtime = "x"
+[models.badhash]
+title = "Bad hash"
+role = "text"
+license = "MIT"
+hf_repo = "example/model"
+files = [{ name = "a.gguf", size_mib = 1.0, size_bytes = 1048576, role = "model", sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+[profiles.p]
+model = "badhash"
+"#,
+        );
+        cfg.models
+            .get_mut("badhash")
+            .unwrap()
+            .files
+            .get_mut(0)
+            .unwrap()
+            .sha256 = Some("abc".into());
+        let err = manifest_for(&cfg, "badhash").unwrap_err();
+        assert!(err.to_string().contains("sha256"), "{err}");
+        let cfg_empty = parse_models(
+            r#"
+schema = 1
+[serving]
+runtime = "x"
+[models.empty]
+title = "Empty"
+role = "text"
+license = "MIT"
+files = []
+[profiles.p]
+model = "empty"
+"#,
+        );
+        assert!(manifest_for(&cfg_empty, "empty").is_err());
     }
 
     #[test]
@@ -375,5 +536,88 @@ mod tests {
         rx.recv().unwrap();
         let p = model_path_in(dir.path(), "lfm3_vl_2b", "mmproj.gguf");
         assert_eq!(p, dir.path().join("lfm3_vl_2b").join("mmproj.gguf"));
+    }
+
+    #[test]
+    fn download_file_verifies_exact_size_and_removes_partial() {
+        let data: &'static [u8] = b"short";
+        let hash = Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let (url, rx) = spawn_http(data, "200 OK");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let err =
+            download_file(&url, &dest, Some(&hash), Some(data.len() as u64 + 1), None).unwrap_err();
+        assert!(err.to_string().contains("size"), "{err}");
+        assert!(!dest.exists());
+        assert!(!dest.with_extension("part").exists());
+        rx.recv().unwrap();
+    }
+
+    #[test]
+    fn download_file_rejects_redirects_without_following() {
+        let (url, rx) = spawn_http_response(
+            b"",
+            "302 Found",
+            "Location: http://127.0.0.1:1/elsewhere\r\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let err = download_file(&url, &dest, None, None, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("302") || msg.contains("redirect"), "{msg}");
+        assert!(!dest.exists());
+        assert!(!dest.with_extension("part").exists());
+        rx.recv().unwrap();
+    }
+
+    #[test]
+    fn download_file_replaces_corrupt_destination_only_after_verification() {
+        let data: &'static [u8] = b"model-bytes-1234567890";
+        let hash = Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        std::fs::write(&dest, b"corrupt").unwrap();
+        let (url, rx) = spawn_http(data, "200 OK");
+        download_file(&url, &dest, Some(&hash), Some(data.len() as u64), None).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        rx.recv().unwrap();
+
+        // Corrupt destination + failed checksum: old corrupt dest is removed.
+        let dir2 = tempfile::tempdir().unwrap();
+        let dest2 = dir2.path().join("model.gguf");
+        std::fs::write(&dest2, b"corrupt").unwrap();
+        let (url2, rx2) = spawn_http(data, "200 OK");
+        let wrong = "f".repeat(64);
+        assert!(
+            download_file(&url2, &dest2, Some(&wrong), Some(data.len() as u64), None,).is_err()
+        );
+        assert!(!dest2.exists());
+        assert!(!dest2.with_extension("part").exists());
+        rx2.recv().unwrap();
+    }
+
+    #[test]
+    fn download_url_validation_rejects_credentials_and_non_loopback_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("x.bin");
+        for bad in [
+            "http://example.com/x",
+            "http://user:pass@127.0.0.1:1/x",
+            "http://127.0.0.1:1@evil.com/x",
+            "https://huggingface.co/a@b/c",
+            "https://huggingface.co/a/c?token=1",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                download_file(bad, &dest, None, None, None).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

@@ -194,7 +194,27 @@ mod tests {
 
     #[test]
     fn all_typed_en_and_fa_commands_route_as_expected() {
-        for file in ["eval/commands_en.jsonl", "eval/commands_fa.jsonl"] {
+        for (file, expected_total) in [
+            ("eval/commands_en.jsonl", 33),
+            ("eval/commands_fa.jsonl", 28),
+        ] {
+            let cases = load_commands(&root().join(file)).unwrap();
+            for case in &cases {
+                assert!(!case.text.trim().is_empty(), "{file}: empty command text");
+                let route = case.expected.get("route").and_then(Value::as_str);
+                if let Some(route) = route {
+                    assert!(
+                        matches!(route, "point" | "ask_act" | "chat"),
+                        "{file}: invalid expected route {route}"
+                    );
+                } else {
+                    assert!(
+                        Action::from_value(&case.expected).is_ok(),
+                        "{file}: invalid expected action {}",
+                        case.expected
+                    );
+                }
+            }
             let run = run_commands(&root().join(file)).unwrap();
             assert!(
                 run.passed == run.total,
@@ -207,7 +227,7 @@ mod tests {
                     .map(|r| (&r.text, &r.actual, &r.expected))
                     .collect::<Vec<_>>()
             );
-            assert!(run.total >= 20, "{file} has too few cases");
+            assert_eq!(run.total, expected_total, "{file} fixture size changed");
         }
     }
 

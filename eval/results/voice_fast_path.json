@@ -1,4 +1,7 @@
 {
+  "acceptance_id": "A-VOICE-FAST",
+  "asr_engine": "FakeAsr",
+  "asr_is_fake": true,
   "captures_only_for_screenshot": true,
   "dispatch_ms_stats": {
     "count": 20,
@@ -12,11 +15,33 @@
   "en_total": 10,
   "fa_passed": 10,
   "fa_total": 10,
-  "kind": "voice_fast_path",
-  "meta": {
-    "engine": "FakeAsr(reference transcripts, simulated 120ms latency)",
-    "note": "synthetic clip replay through real endpointer+early-ASR pipeline; not a real ASR accuracy measurement"
+  "gate": {
+    "acceptance_id": "A-VOICE-FAST",
+    "ok": true,
+    "p50_limit_ms": 300.0,
+    "p50_ms": 260.0
   },
+  "kind": "voice_fast_path",
+  "measures_live_asr": false,
+  "meta": {
+    "acceptance_id": "A-VOICE-FAST",
+    "command": "voice",
+    "commit": "98fc214",
+    "date": "2026-12-16T12:11:30+0330",
+    "engine": "FakeAsr(reference transcripts, simulated 120ms latency)",
+    "engine_version": "FakeAsr(reference transcripts, simulated 120ms latency)",
+    "flags": null,
+    "machine": "pop-os",
+    "mmproj_file": null,
+    "model": null,
+    "model_file": null,
+    "note": "synthetic clip replay through real endpointer+early-ASR pipeline; not a real ASR accuracy measurement",
+    "prompt_version": "fnv1a64:c222ec13e671c6d1",
+    "quant": null,
+    "session": "COSMIC",
+    "sky_eval_version": "0.1.0"
+  },
+  "metric": "synthetic PCM replay through real endpointer + early-ASR pipeline + fast-path agent (validates pipeline structure, not ASR accuracy)",
   "ok": true,
   "results": [
     {

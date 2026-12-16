@@ -63,8 +63,9 @@ cargo run -q -p sky-eval -- commands
 cargo run -q -p sky-eval -- injection
 cargo run -q -p sky-eval -- voice
 cargo run -q -p sky-eval -- label --iterations 20
+cargo run -q -p sky-eval -- tasks
 cargo run -q -p sky-eval -- pointing --server-url http://127.0.0.1:PORT/v1 --model lfm3-vl-2b
-cargo run -p sky                 # app (GPUI; Linux deps may need setup)
+cargo run -p sky-app --bin sky   # app (GPUI; Linux deps may need setup)
 cargo run -p sky-platform --example sky-probe
 ```
 

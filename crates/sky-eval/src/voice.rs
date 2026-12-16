@@ -6,6 +6,7 @@
 //! the clip's reference transcript with a simulated 120 ms ASR latency. Real
 //! weights/engines can be benchmarked separately (`SKY_LIVE=1`).
 
+use crate::meta::{eval_meta, MetaOptions};
 use crate::stats::{summarize, Stats};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -243,15 +244,36 @@ pub fn run_voice(root: &Path, manifest: &str) -> i32 {
         .filter(|r| r.language == "fa" && r.ok)
         .count();
     let fa_total = results.iter().filter(|r| r.language == "fa").count();
-    let p50 = stats.map(|s| s.p50).unwrap_or(f64::INFINITY);
-    let ok = all_ok && p50 <= 300.0 && results.iter().all(|r| r.model_calls == 0);
-    let meta = json!({
-        "engine": "FakeAsr(reference transcripts, simulated 120ms latency)",
-        "note": "synthetic clip replay through real endpointer+early-ASR pipeline; not a real ASR accuracy measurement"
-    });
+    let p50 = stats.map(|s| s.p50);
+    let p50_ok = p50.is_some_and(|p50| p50 <= 300.0);
+    let ok = all_ok && p50_ok && results.iter().all(|r| r.model_calls == 0);
+    let engine = "FakeAsr(reference transcripts, simulated 120ms latency)";
+    let note = "synthetic clip replay through real endpointer+early-ASR pipeline; not a real ASR accuracy measurement";
+    let meta = eval_meta(
+        root,
+        "voice",
+        "A-VOICE-FAST",
+        MetaOptions {
+            engine_version: Some(engine.into()),
+            engine: Some(engine.into()),
+            note: Some(note.into()),
+            ..MetaOptions::default()
+        },
+    );
     let out = json!({
         "kind": "voice_fast_path",
         "meta": meta,
+        "acceptance_id": "A-VOICE-FAST",
+        "asr_engine": "FakeAsr",
+        "asr_is_fake": true,
+        "measures_live_asr": false,
+        "metric": "synthetic PCM replay through real endpointer + early-ASR pipeline + fast-path agent (validates pipeline structure, not ASR accuracy)",
+        "gate": {
+            "acceptance_id": "A-VOICE-FAST",
+            "p50_limit_ms": 300.0,
+            "p50_ms": p50,
+            "ok": p50_ok
+        },
         "ok": ok,
         "en_passed": en_ok, "en_total": en_total,
         "fa_passed": fa_ok, "fa_total": fa_total,
@@ -283,6 +305,15 @@ mod tests {
         let mut en = 0;
         let mut fa = 0;
         for case in &cases {
+            assert!(root.join(&case.clip).exists(), "missing {}", case.clip);
+            assert!(!case.transcript.trim().is_empty());
+            assert!(!case.command.trim().is_empty());
+            assert!(
+                matches!(case.language.as_str(), "en" | "fa"),
+                "{}: invalid language {}",
+                case.clip,
+                case.language
+            );
             let audio = PcmAudio::read_wav_file(&root.join(&case.clip)).unwrap();
             let r = run_one(case, &audio);
             assert!(r.ok, "{case:?} -> {r:?}");

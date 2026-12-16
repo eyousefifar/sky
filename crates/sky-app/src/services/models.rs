@@ -36,6 +36,11 @@ impl ModelUiStatus {
 }
 
 pub trait ModelBackend: Send + Sync {
+    /// True only when download/load/stop are actually wired. Until S2 these
+    /// operations are honestly unavailable rather than fake successes.
+    fn operations_available(&self) -> bool {
+        false
+    }
     fn model_status(&self, model_id: &str, spec: &ModelSpec) -> ModelUiStatus;
     fn download(&self, model_id: &str, spec: &ModelSpec) -> Result<String, String>;
     fn load_profile(&self, profile_id: &str) -> Result<String, String>;
@@ -107,6 +112,10 @@ impl ModelBackend for LocalModelBackend {
         }
     }
 
+    fn operations_available(&self) -> bool {
+        false
+    }
+
     fn download(&self, model_id: &str, spec: &ModelSpec) -> Result<String, String> {
         let repo = if spec.hf_repo.is_empty() {
             spec.files
@@ -118,7 +127,7 @@ impl ModelBackend for LocalModelBackend {
         };
         let total_mib: f64 = spec.files.iter().map(|f| f.size_mib).sum();
         Err(format!(
-            "Downloading {model_id} ({:.0} MiB from {}) is not wired in this build yet; expected sky-model download API",
+            "Model download is not available in this build yet: {model_id} ({:.0} MiB from {}) is not wired",
             total_mib,
             if repo.is_empty() { "Hugging Face" } else { repo.as_str() }
         ))
@@ -126,12 +135,12 @@ impl ModelBackend for LocalModelBackend {
 
     fn load_profile(&self, profile_id: &str) -> Result<String, String> {
         Err(format!(
-            "Starting the local model server for {profile_id} is not wired in this build yet; expected sky-model ModelService"
+            "Starting the local model server is not available in this build yet: {profile_id} is not wired"
         ))
     }
 
     fn stop(&self) -> Result<String, String> {
-        Err("No model server is managed by this build yet".into())
+        Err("Model server stop is not available in this build yet: no server is managed".into())
     }
 }
 
@@ -175,8 +184,15 @@ mod tests {
             ModelUiStatus::NotDownloaded { present: 0, .. }
         ));
         assert!(!status.is_ready());
+        assert!(!backend.operations_available());
         let err = backend.download("lfm3_vl_2b", spec).unwrap_err();
         assert!(err.contains("not wired"));
+        assert!(err.contains("not available"));
+        assert!(backend
+            .load_profile("linux_fast")
+            .unwrap_err()
+            .contains("not available"));
+        assert!(backend.stop().unwrap_err().contains("not available"));
     }
 
     #[test]

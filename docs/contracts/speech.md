@@ -11,9 +11,10 @@ Normative audio, endpointing, ASR/TTS, routing, barge-in, and engine adapter rul
 - TTS output: 24 kHz mono int16 (`TTS_SAMPLE_RATE`), resample linearly if needed. WAV
   helpers for fixtures/tests.
 - `AudioBlock` fixed 320 samples; `PcmAudio { sample_rate, samples }` supports silence/tone/
-  WAV/encode/decode. `AudioCapture` and `Playback` traits with cpal implementations
-  (`CpalCapture`, `CpalPlayback`) and deterministic fakes; start/stop explicit and
-  session-scoped, no background capture.
+  WAV/encode/decode (decoder accepts 16-bit PCM and 32-bit float mono WAV, clamps
+  placeholder/zero/oversized data-chunk lengths). `AudioCapture` and `Playback` traits
+  with cpal implementations (`CpalCapture`, `CpalPlayback`) and deterministic fakes;
+  start/stop explicit and session-scoped, no background capture.
 
 ## R-SPEECH-2 Endpointer (`Endpointer` + `Vad`)
 
@@ -38,8 +39,9 @@ beam_size=1 }` + `Session`. Events: `SpeechStarted`, `Prepare`, `EarlyRequested`
 `EarlyCancelled`, `EarlyFailed`, `Transcript { result, used_early }`, `TranscriptFailed`.
 Early request runs on worker thread checked against epoch/cancel flag; if speech resumes,
 cancel/join/discard and allow retry within attempt cap; at endpoint await in-flight early
-result if valid else final ASR. Every event/result dropped if session epoch changed; no
-stale transcript dispatched. `cancel()` bumps/cancels cleanly; threads joined (no leak).
+result while polling session epoch (~5 ms) so external Stop/barge-in returns promptly and
+discards late results, else final ASR. Every event/result dropped if session epoch changed;
+no stale transcript dispatched. `cancel()` bumps/cancels cleanly; threads joined (no leak).
 
 ## R-SPEECH-4 ASR engines & adapters
 
@@ -49,8 +51,11 @@ stale transcript dispatched. `cancel()` bumps/cancels cleanly; threads joined (n
 Adapters: `FakeAsr` deterministic scripted (delays/gates/errors, call recording),
 `WhisperCliAsr` (supervised CLI subprocess with timeout/cleanup; default engine plan for
 Whisper large-v3-turbo), `HttpAsr` (loopback multipart `/inference`-style JSON response),
-`Sky` interfaces for future Qwen3-ASR/streaming sidecars behind same trait.
-Live engine integration/accuracy is measured in `A-ASR-LIVE`; never fake success.
+and future Qwen3-ASR/streaming sidecars behind same trait.
+`SpeechEnginesConfig::{from_env, from_lookup, build}` constructs engines from explicit
+config/`SKY_SPEECH_*` env (no hardcoded machine paths; missing config/model/program gives
+explicit `SpeechError::Config`/`Unavailable`). Live engine integration/accuracy is measured
+in `A-ASR-LIVE`; never fake success.
 
 ## R-SPEECH-5 TTS router, queue, barge-in
 
@@ -60,16 +65,20 @@ Live engine integration/accuracy is measured in `A-ASR-LIVE`; never fake success
   `TtsRouter::new(en, fa)` routes per sentence and exposes `engine_for`, `synthesize_routed`.
   Sentence splitting handles punctuation/abbreviations; streaming `split_complete_sentences`
   returns complete sentences + remainder; ZWNJ/RTL text preserved.
-- Engines/adapters: `FakeTts`, `HttpTts` (loopback `/v1/audio/speech`, JSON request, decodes
-  RIFF WAV or raw 24 kHz s16le), `JsonLinesTts` supervised persistent sidecar (one JSON
-  request/response line, audio base64 or path; timeout kill+wait; Drop/exit no orphan).
+- Engines/adapters: `FakeTts`, `HttpTts` (loopback `/v1/audio/speech`, sends OpenAI
+  `input`+`model` plus legacy `text`, omits empty voice, decodes RIFF WAV/float WAV or raw
+  24 kHz s16le), `JsonLinesTts` supervised persistent sidecar (one JSON request/response
+  line, audio inline base64/path or optional `out_dir` protocol with `id`/`out`/`ok:false`;
+  timeout kill+wait; Drop/exit no orphan).
   Default EN = Kokoro-82M via ONNX/HTTP adapter; default FA = Cilla Lite JSON-lines sidecar
   (Python allowed as machine-specific supervised sidecar; CC-BY-NC license surfaced).
   Alternative tiny-ava/Qwen/Kokoro-ONNX paths require measurement/open-question closure.
 - `SpeechQueue` sentence-streams text deltas into synthesis/playback; `speak`,
   `push_sentence`, `push_text`, `finish_text`, `stop`, `is_speaking`, pending count,
   errors; barge-in/`stop` clears pending queue, aborts synthesis/playback promptly
-  (`A-BARGE-IN`, target ≤200 ms silence live); no stuck state on play/synthesis error.
+  (`A-BARGE-IN`, target ≤200 ms silence live); engine/playback panics are caught/recorded
+  so the queue cannot stick busy. Callers use `queue.stop()` for barge-in (external epoch
+  bump alone does not interrupt an already-blocking `Playback::play`).
 
 ## R-SPEECH-6 Loopback-only endpoints
 
@@ -77,3 +86,14 @@ Speech HTTP adapters accept only loopback `http://` endpoints (IPv4 loopback, lo
 IPv6 loopback), reject https/non-loopback/credentials/query/fragment, bound response size
 (16 MiB), enforce timeouts, and never log audio/transcripts by default. `tts_jsonl` child
 processes are supervised with timeout and reap; no orphan sidecars.
+
+## R-SPEECH-7 Engine environment config
+
+`SKY_SPEECH_*` keys (see `crates/sky-speech/src/config.rs`): `SKY_SPEECH_ASR_ENGINE`
+(`whisper-cli` default | `http`), `SKY_SPEECH_WHISPER_{PROGRAM,MODEL,ARGS,TIMEOUT_MS}`,
+`SKY_SPEECH_ASR_{URL,MODEL,TIMEOUT_MS}`; TTS EN/FA prefixes
+`SKY_SPEECH_TTS_{EN,FA}_ENGINE` (`http` default EN, `jsonl` default FA) plus `_URL`,
+`_VOICE`, `_MODEL`, `_PROGRAM`, `_ARGS`, `_CWD`, `_TIMEOUT_MS`, `_RAW_SAMPLE_RATE`,
+`_OUT_DIR`. Missing required values fail explicitly naming the variable; timeouts and
+program/model existence validated at build time. Machine-specific asset paths/commands are
+documented in `STATE.md`/`docs/setup.md`, not hardcoded in the crate.

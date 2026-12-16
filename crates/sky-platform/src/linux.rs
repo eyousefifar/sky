@@ -208,7 +208,7 @@ fn xtest_present(conn: &RustConnection) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_norm(nx: f32, ny: f32) -> Result<(), SkyError> {
+pub(crate) fn validate_norm(nx: f32, ny: f32) -> Result<(), SkyError> {
     if nx.is_finite() && ny.is_finite() {
         Ok(())
     } else {
@@ -218,7 +218,7 @@ fn validate_norm(nx: f32, ny: f32) -> Result<(), SkyError> {
     }
 }
 
-fn keysym_for_key(key: &str) -> Result<u32, SkyError> {
+pub(crate) fn keysym_for_key(key: &str) -> Result<u32, SkyError> {
     let named = match key {
         "space" => Some(0x20),
         "enter" => Some(KS_RETURN),
@@ -251,7 +251,7 @@ fn keysym_for_key(key: &str) -> Result<u32, SkyError> {
     }
 }
 
-fn modifier_keysym(m: &str) -> Result<u32, SkyError> {
+pub(crate) fn modifier_keysym(m: &str) -> Result<u32, SkyError> {
     match m {
         "ctrl" | "primary" => Ok(KS_CONTROL_L),
         "shift" => Ok(KS_SHIFT_L),
@@ -289,7 +289,7 @@ fn keycode_for_keysym(conn: &RustConnection, keysym: u32) -> Result<u8, SkyError
 
 /// Pure chord parser mirroring `sky_core::action::validate_chord`'s closed key
 /// set and rejecting duplicate modifiers. Returns modifier keysyms plus key keysym.
-fn parse_chord(chord: &str) -> Result<(Vec<u32>, u32), SkyError> {
+pub(crate) fn parse_chord(chord: &str) -> Result<(Vec<u32>, u32), SkyError> {
     let trimmed = chord.trim();
     if trimmed.is_empty() {
         return Err(SkyError::Backend("invalid chord: empty".into()));
@@ -520,88 +520,29 @@ impl PlatformDriver for LinuxDriver {
     }
 
     fn open_app(&self, app: &str) -> Result<(), SkyError> {
-        let canonical = canonical_app(app)
-            .ok_or_else(|| SkyError::Backend(format!("unsupported app: {app}")))?;
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        let candidates: Vec<(&str, Vec<String>)> = match canonical {
-            "desktop" => vec![("xdg-open", vec![format!("{home}/Desktop")])],
-            "downloads" => vec![("xdg-open", vec![format!("{home}/Downloads")])],
-            "documents" => vec![("xdg-open", vec![format!("{home}/Documents")])],
-            "pictures" => vec![("xdg-open", vec![format!("{home}/Pictures")])],
-            "videos" => vec![("xdg-open", vec![format!("{home}/Videos")])],
-            "calculator" => vec![
-                ("gnome-calculator", vec![]),
-                ("kcalc", vec![]),
-                ("qalculate-gtk", vec![]),
-                ("galculator", vec![]),
-                ("mate-calc", vec![]),
-            ],
-            "browser" => vec![
-                ("firefox", vec![]),
-                ("chromium", vec![]),
-                ("chromium-browser", vec![]),
-                ("google-chrome", vec![]),
-                ("brave-browser", vec![]),
-                ("xdg-open", vec!["about:blank".into()]),
-            ],
-            "chrome" => vec![
-                ("google-chrome", vec![]),
-                ("chromium", vec![]),
-                ("chromium-browser", vec![]),
-            ],
-            "files" => vec![
-                ("cosmic-files", vec![]),
-                ("nautilus", vec![]),
-                ("dolphin", vec![]),
-                ("thunar", vec![]),
-                ("nemo", vec![]),
-                ("pcmanfm", vec![]),
-            ],
-            "settings" => vec![
-                ("cosmic-settings", vec![]),
-                ("gnome-control-center", vec![]),
-            ],
-            "notes" | "textedit" | "notepad" => vec![
-                ("cosmic-edit", vec![]),
-                ("gnome-text-editor", vec![]),
-                ("gedit", vec![]),
-                ("mousepad", vec![]),
-            ],
-            "calendar" => vec![("cosmic-calendar", vec![]), ("gnome-calendar", vec![])],
-            "mail" => vec![("thunderbird", vec![]), ("evolution", vec![])],
-            "music" => vec![
-                ("cosmic-player", vec![]),
-                ("spotify", vec![]),
-                ("rhythmbox", vec![]),
-            ],
-            "camera" => vec![("cosmic-camera", vec![]), ("cheese", vec![])],
-            "spotify" => vec![("spotify", vec![])],
-            "slack" => vec![("slack", vec![])],
-            other => return Err(SkyError::Backend(format!("unsupported app: {other}"))),
-        };
-        let (program, args) = select_executable(&candidates)
-            .ok_or_else(|| SkyError::Backend(format!("no launcher installed for {canonical}")))?;
-        Command::new(&program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| SkyError::Backend(format!("launch {program}: {e}")))?;
-        Ok(())
+        launch_app(app)
     }
 
     fn active_window(&self) -> Result<Option<WindowInfo>, SkyError> {
-        let state = self.state.lock().unwrap();
-        Ok(read_active_window(&state.conn, state.root))
+        let x11_window = {
+            let state = self.state.lock().unwrap();
+            read_active_window(&state.conn, state.root)
+        };
+        if x11_window.is_some() {
+            return Ok(x11_window);
+        }
+        // Wayland-native windows are invisible to EWMH/X11; fall back to the
+        // AT-SPI focused application/window (bounded D-Bus walk).
+        Ok(crate::atspi::active_window())
     }
 
     fn control_map(&self) -> Result<Option<ControlMap>, SkyError> {
-        // AT-SPI tree walking is not enabled yet: the accessibility bus is
-        // reachable on COSMIC, but walking it over `gdbus` subprocesses is too
-        // slow/fragile for the 100 ms budget. Always fall back honestly to the
-        // screenshot-only path; `probe()` reports bus reachability.
-        Ok(None)
+        let display = match self.display_info() {
+            Ok(display) => display,
+            Err(_) => return Ok(None),
+        };
+        let active = self.active_window().ok().flatten();
+        Ok(crate::atspi::read_control_map(&display, active.as_ref()))
     }
 
     fn permissions(&self) -> Permissions {
@@ -617,6 +558,78 @@ impl PlatformDriver for LinuxDriver {
             accessibility: PermissionState::Unknown,
         }
     }
+}
+
+pub(crate) fn launch_app(app: &str) -> Result<(), SkyError> {
+    let canonical =
+        canonical_app(app).ok_or_else(|| SkyError::Backend(format!("unsupported app: {app}")))?;
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let candidates: Vec<(&str, Vec<String>)> = match canonical {
+        "desktop" => vec![("xdg-open", vec![format!("{home}/Desktop")])],
+        "downloads" => vec![("xdg-open", vec![format!("{home}/Downloads")])],
+        "documents" => vec![("xdg-open", vec![format!("{home}/Documents")])],
+        "pictures" => vec![("xdg-open", vec![format!("{home}/Pictures")])],
+        "videos" => vec![("xdg-open", vec![format!("{home}/Videos")])],
+        "calculator" => vec![
+            ("gnome-calculator", vec![]),
+            ("kcalc", vec![]),
+            ("qalculate-gtk", vec![]),
+            ("galculator", vec![]),
+            ("mate-calc", vec![]),
+        ],
+        "browser" => vec![
+            ("firefox", vec![]),
+            ("chromium", vec![]),
+            ("chromium-browser", vec![]),
+            ("google-chrome", vec![]),
+            ("brave-browser", vec![]),
+            ("xdg-open", vec!["about:blank".into()]),
+        ],
+        "chrome" => vec![
+            ("google-chrome", vec![]),
+            ("chromium", vec![]),
+            ("chromium-browser", vec![]),
+        ],
+        "files" => vec![
+            ("cosmic-files", vec![]),
+            ("nautilus", vec![]),
+            ("dolphin", vec![]),
+            ("thunar", vec![]),
+            ("nemo", vec![]),
+            ("pcmanfm", vec![]),
+        ],
+        "settings" => vec![
+            ("cosmic-settings", vec![]),
+            ("gnome-control-center", vec![]),
+        ],
+        "notes" | "textedit" | "notepad" => vec![
+            ("cosmic-edit", vec![]),
+            ("gnome-text-editor", vec![]),
+            ("gedit", vec![]),
+            ("mousepad", vec![]),
+        ],
+        "calendar" => vec![("cosmic-calendar", vec![]), ("gnome-calendar", vec![])],
+        "mail" => vec![("thunderbird", vec![]), ("evolution", vec![])],
+        "music" => vec![
+            ("cosmic-player", vec![]),
+            ("spotify", vec![]),
+            ("rhythmbox", vec![]),
+        ],
+        "camera" => vec![("cosmic-camera", vec![]), ("cheese", vec![])],
+        "spotify" => vec![("spotify", vec![])],
+        "slack" => vec![("slack", vec![])],
+        other => return Err(SkyError::Backend(format!("unsupported app: {other}"))),
+    };
+    let (program, args) = select_executable(&candidates)
+        .ok_or_else(|| SkyError::Backend(format!("no launcher installed for {canonical}")))?;
+    Command::new(&program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| SkyError::Backend(format!("launch {program}: {e}")))?;
+    Ok(())
 }
 
 fn select_executable(candidates: &[(&str, Vec<String>)]) -> Option<(String, Vec<String>)> {
@@ -782,6 +795,8 @@ pub struct ProbeReport {
     pub portal_remote_desktop: bool,
     #[serde(default)]
     pub portal_global_shortcuts: bool,
+    #[serde(default)]
+    pub portal_backend_available: bool,
     pub capture_capability: String,
     pub input_capability: String,
     #[serde(default)]
@@ -791,6 +806,8 @@ pub struct ProbeReport {
     pub atspi_available: bool,
     #[serde(default)]
     pub atspi_apps: usize,
+    #[serde(default)]
+    pub atspi_tree_reader: bool,
     pub tools: Vec<String>,
     pub permissions: Permissions,
     pub notes: Vec<String>,
@@ -851,19 +868,10 @@ pub fn parse_gdbus_children_count(out: &str) -> usize {
     out.matches("'/org/a11y/atspi/accessible/").count()
 }
 
-/// Pure AT-SPI role → control-map allowlist mapping (used by tests and future
-/// tree reader; unknown roles are ignored).
+/// Pure AT-SPI role → control-map allowlist mapping (re-exported for callers
+/// and tests; implementation lives in `atspi`).
 pub fn atspi_role_to_control_role(role: &str) -> Option<ControlRole> {
-    match role.trim().to_ascii_lowercase().as_str() {
-        "push button" | "button" => Some(ControlRole::Button),
-        "link" => Some(ControlRole::Link),
-        "page tab" | "tab" => Some(ControlRole::Tab),
-        "radio button" | "radio" => Some(ControlRole::Radio),
-        "check box" | "checkbox" => Some(ControlRole::Checkbox),
-        "menu item" | "menuitem" => Some(ControlRole::MenuItem),
-        "switch" | "toggle button" => Some(ControlRole::Switch),
-        _ => None,
-    }
+    crate::atspi::atspi_role_to_control_role(role)
 }
 
 /// Redact/sanitize active-window metadata before it is included in probe JSON.
@@ -980,10 +988,36 @@ pub fn probe() -> ProbeReport {
     let portal_remote_desktop = has_portal("RemoteDesktop");
     let portal_global_shortcuts = has_portal("GlobalShortcuts");
     let control_map_capability = if atspi_available {
-        "unavailable (AT-SPI bus reachable; tree reader not implemented)".to_string()
+        "atspi-dbus (zbus tree reader; allowlisted roles, bounds/redaction/caps; focused app/window fallback)"
+            .to_string()
     } else {
         "unavailable (AT-SPI bus not reachable)".to_string()
     };
+
+    // Portal backend detection is version-query only: no screenshot/input
+    // request is made, so the probe never triggers an interactive consent UI.
+    let portal_detect =
+        if crate::portal::is_wayland_session(&session_type, wayland_display.as_deref()) {
+            Some(crate::portal::CosmicPortalDriver::detect())
+        } else {
+            None
+        };
+    let mut portal_driver = None;
+    let mut portal_error: Option<String> = None;
+    match portal_detect {
+        Some(Ok(driver)) => portal_driver = Some(driver),
+        Some(Err(err)) => portal_error = Some(err.to_string()),
+        None => {}
+    }
+    let portal_caps = portal_driver.as_ref().map(|d| d.capabilities());
+    let portal_screenshot =
+        portal_screenshot || portal_caps.and_then(|c| c.screenshot_version).is_some();
+    let portal_screen_cast =
+        portal_screen_cast || portal_caps.and_then(|c| c.screencast_version).is_some();
+    let portal_remote_desktop =
+        portal_remote_desktop || portal_caps.and_then(|c| c.remote_desktop_version).is_some();
+    let portal_backend_available = portal_driver.is_some();
+    let atspi_tree_reader = atspi_available;
 
     let mut report = ProbeReport {
         session_type,
@@ -1000,12 +1034,14 @@ pub fn probe() -> ProbeReport {
         portal_screen_cast,
         portal_remote_desktop,
         portal_global_shortcuts,
+        portal_backend_available,
         capture_capability: "unavailable".into(),
         input_capability: "unavailable".into(),
         control_map_capability,
         active_window: None,
         atspi_available,
         atspi_apps,
+        atspi_tree_reader,
         tools: ["xdotool", "cosmic-screenshot", "wl-copy", "gdbus", "busctl"]
             .iter()
             .filter(|t| find_in_path(t).is_some())
@@ -1014,10 +1050,29 @@ pub fn probe() -> ProbeReport {
         permissions: Permissions::unknown(),
         notes: Vec::new(),
     };
+    if let Some(caps) = portal_caps {
+        if let Some(v) = caps.screenshot_version {
+            report
+                .portal_versions
+                .entry("Screenshot".into())
+                .or_insert(v);
+        }
+        if let Some(v) = caps.remote_desktop_version {
+            report
+                .portal_versions
+                .entry("RemoteDesktop".into())
+                .or_insert(v);
+        }
+        if let Some(v) = caps.screencast_version {
+            report
+                .portal_versions
+                .entry("ScreenCast".into())
+                .or_insert(v);
+        }
+    }
 
     match LinuxDriver::detect() {
         Ok(driver) => {
-            report.driver = driver.name().into();
             report.x11_connected = true;
             if let Ok(geo) = driver.display_info() {
                 report.display = Some(geo);
@@ -1028,62 +1083,107 @@ pub fn probe() -> ProbeReport {
                 read_active_window(&state.conn, state.root).map(sanitize_window_for_probe);
             drop(state);
             if report.xtest {
-                report.input_capability = "x11-xtest".into();
                 report.permissions.input_control = PermissionState::Granted;
-            } else {
-                report.input_capability = "unavailable (XTest extension missing)".into();
-                report.notes.push(format!(
-                    "X11 DISPLAY={} has no XTEST extension: input actions will fail with Unavailable.",
-                    report.x_display.as_deref().unwrap_or("")
-                ));
             }
-            report.capture_capability = "x11-capture".into();
             report.permissions.screen_capture = PermissionState::Granted;
             report.notes.push(
-                "X11/XWayland backend active: works for XWayland windows on COSMIC. Wayland-native windows require portal ScreenCast/RemoteDesktop (interfaces listed above)."
+                "X11/XWayland driver available (`linux-x11`): captures XWayland/rootless X11 content and injects input via XTest/xdotool (Wayland-native windows require the portal backend)."
                     .into(),
             );
         }
         Err(err) => {
             report.notes.push(format!("X11 backend unavailable: {err}"));
-            if report.wayland_display.is_some() {
-                report.notes.push(
-                    "No X11 display; COSMIC portal backend pending. Use XWayland apps or configure ScreenCast/RemoteDesktop consent."
-                        .into(),
-                );
-            }
         }
     }
-    let mut portal_caps = Vec::new();
+
+    if report.active_window.is_none() {
+        report.active_window = crate::atspi::active_window().map(sanitize_window_for_probe);
+    }
+
+    if portal_driver.is_some() {
+        report.driver = "linux-portal".into();
+        report.capture_capability =
+            "portal-screenshot (consent per capture; ScreenCast/PipeWire frames not implemented)"
+                .into();
+        report.input_capability =
+            "portal-remote-desktop (consent per session; ScreenCast stream metadata for absolute pointer when available)"
+                .into();
+        // Portal permissions are granted through interactive consent dialogs;
+        // do not report Granted before the session/permission exists.
+        report.permissions.screen_capture = PermissionState::Unknown;
+        report.permissions.input_control = PermissionState::Unknown;
+        report.notes.push(
+            "Portal backend selected (`linux-portal`): Screenshot portal capture + RemoteDesktop pointer/keyboard input; interactive consent is required per capture/session (timeout `SKY_PORTAL_CONSENT_TIMEOUT_SECS`, pending requests are closed on timeout). PipeWire ScreenCast frame streaming is not implemented (ScreenCast only supplies stream metadata for absolute pointer when available); restore tokens are in-memory only."
+                .into(),
+        );
+        if report.x11_connected {
+            report.notes.push(
+                "Set `SKY_PLATFORM_BACKEND=x11` to force the X11/XWayland driver; `linux-portal` uses X11/XWayland only for display geometry/active-window/pointer fallbacks when available."
+                    .into(),
+            );
+        } else {
+            report.notes.push(
+                "No X11/XWayland fallback: portal display geometry is unavailable until a ScreenCast stream is negotiated; pointer position is the last injected portal position."
+                    .into(),
+            );
+        }
+    } else if report.x11_connected {
+        report.driver = "linux-x11".into();
+        if report.xtest {
+            report.input_capability = "x11-xtest".into();
+        } else {
+            report.input_capability = "unavailable (XTest extension missing)".into();
+            report.notes.push(format!(
+                "X11 DISPLAY={} has no XTEST extension: input actions will fail with Unavailable.",
+                report.x_display.as_deref().unwrap_or("")
+            ));
+        }
+        report.capture_capability = "x11-capture".into();
+        if let Some(reason) = portal_error {
+            report.notes.push(format!(
+                "Portal backend not selected ({reason}); using X11/XWayland fallback."
+            ));
+        }
+    } else if let Some(reason) = portal_error {
+        report
+            .notes
+            .push(format!("Portal backend unavailable: {reason}"));
+    }
+
+    let mut portal_caps_note = Vec::new();
     if let Some(v) = report.portal_versions.get("ScreenCast") {
-        portal_caps.push(format!("ScreenCast v{v}"));
+        portal_caps_note.push(format!("ScreenCast v{v}"));
     } else if report.portal_screen_cast {
-        portal_caps.push("ScreenCast".into());
+        portal_caps_note.push("ScreenCast".into());
     }
     if let Some(v) = report.portal_versions.get("RemoteDesktop") {
-        portal_caps.push(format!("RemoteDesktop v{v}"));
+        portal_caps_note.push(format!("RemoteDesktop v{v}"));
     } else if report.portal_remote_desktop {
-        portal_caps.push("RemoteDesktop".into());
+        portal_caps_note.push("RemoteDesktop".into());
     }
     if let Some(v) = report.portal_versions.get("Screenshot") {
-        portal_caps.push(format!("Screenshot v{v}"));
+        portal_caps_note.push(format!("Screenshot v{v}"));
     } else if report.portal_screenshot {
-        portal_caps.push("Screenshot".into());
+        portal_caps_note.push("Screenshot".into());
     }
-    if !portal_caps.is_empty() {
+    if !portal_caps_note.is_empty() {
         report.notes.push(format!(
-            "Portal interfaces advertised: {}; portal capture/input not yet active.",
-            portal_caps.join(", ")
+            "Portal interfaces advertised: {}.",
+            portal_caps_note.join(", ")
         ));
+    } else {
+        report
+            .notes
+            .push("No XDG desktop portal interfaces detected.".into());
     }
     if report.atspi_available {
         report.notes.push(format!(
-            "AT-SPI bus reachable ({} top-level apps); control-map tree reader not enabled, screenshot-only fallback.",
-            report.atspi_apps
+            "AT-SPI bus reachable ({} top-level apps); zbus control-map tree reader active (bounded walk, role allowlist/redaction/caps); focused app/window detection is best-effort and returns None on timeout."
+            , report.atspi_apps
         ));
     } else {
         report.notes.push(
-            "AT-SPI bus not reachable (or gdbus unavailable); control map unavailable.".into(),
+            "AT-SPI bus not reachable; control map unavailable (screenshot-only fallback).".into(),
         );
     }
     if !report.portal_global_shortcuts {
@@ -1092,6 +1192,8 @@ pub fn probe() -> ProbeReport {
                 .into(),
         );
     }
+    // Drop the probe's portal driver (no session was opened; no consent dialog).
+    drop(portal_driver);
     report
 }
 
@@ -1384,7 +1486,14 @@ node /org/freedesktop/portal/desktop {
                 // Read-only queries only; never capture or inject input here.
                 let _ = driver.active_window().unwrap();
                 let _ = driver.active_window_bounds().unwrap();
-                assert!(driver.control_map().unwrap().is_none());
+                if let Some(map) = driver.control_map().unwrap() {
+                    assert!(map.controls.len() <= crate::controls::MAX_SNAPSHOT_CONTROLS);
+                    for control in &map.controls {
+                        assert!(!control.name.contains('@'));
+                        assert!(control.x >= 0.0 && control.x <= 1000.0);
+                        assert!(control.y >= 0.0 && control.y <= 1000.0);
+                    }
+                }
             }
             Err(err) => {
                 assert!(
@@ -1403,6 +1512,8 @@ node /org/freedesktop/portal/desktop {
         assert!(json.contains("session_type"));
         assert!(json.contains("portal_versions"));
         assert!(json.contains("control_map_capability"));
+        assert!(json.contains("portal_backend_available"));
+        assert!(json.contains("atspi_tree_reader"));
         assert!(!json.contains("base64"));
         assert!(!json.contains("iVBOR"));
         assert!(p.tools.iter().any(|t| t == "xdotool") || p.tools.is_empty());

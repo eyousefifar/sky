@@ -16,7 +16,8 @@ unavailable.
 `AgentSettings` defaults: `language=Auto`, `pointer_mode=Sensitive`, `share_control_names=false`,
 `record_enabled=false`, `mac=false`, `max_rounds=20`, `approval_timeout_ms=45_000`,
 `watch_takeover=true`. `Agent::new(model, driver)` uses defaults; `with_settings` rebuilds
-guard timeout; `reset()` clears parser follow-up + pending guard.
+guard timeout and configures the parser platform (`mac`); `reset()` clears parser
+follow-up + pending guard.
 
 ## R-AGENT-2 One turn pipeline (`Agent::submit`)
 
@@ -32,7 +33,8 @@ Fast/Point/AskAct/Chat; logs `route` event.
 - **Point:** if `control_map()` has an exact label match (`find_label`), draw marker at
   control center (local=true) with zero capture/model. Otherwise capture one frame, prompt
   `TurnKind::Point`, parse `[x,y]` (one corrective retry), draw marker only, never click.
-  Model call is cancellable via epoch.
+  Model calls (including corrective retry) are cancellable via epoch and guarded by the
+  pointer takeover monitor.
 - **AskAct:** capture fresh frame; optionally include redacted hints only when
   `share_control_names=true`; loop up to `max_rounds`.
 - **Chat:** no frame/schema; plain text response through same model boundary.
@@ -79,12 +81,14 @@ latency fields, never pixels/audio/secrets/typed-text content.
 
 ## R-AGENT-6 Takeover & bar overlap
 
-During AskAct model waits with `watch_takeover`, `TakeoverMonitor` samples pointer at
-~10 ms using `PointerWatcher` per profile and bumps session on takeover. Before pointer
-target actions (`move`, clicks with coords), compute a small target rect around point and
-call `TurnHost::hide_if_overlapping`; restore bar after action. Target: monitor during
-actions as well, support key/focus takeover where platform allows, and wire `sky-app`
-host hooks to real bar hide/restore/focus behavior (`A-TAKEOVER`; current gaps in `STATE.md`).
+During AskAct and Point model waits with `watch_takeover`, `TakeoverMonitor` samples
+pointer at ~10 ms using `PointerWatcher` per profile and bumps session on takeover. During
+action execution, pointer checks use `moved_during_action` (pre/post and around waits);
+abortable waits stop promptly on epoch/takeover. Before pointer target actions (`move`,
+clicks with coords), compute a small target rect around point (`point_rect` clamped
+0..990) and call `TurnHost::hide_if_overlapping`; restore bar after action/error/abort.
+Remaining target: key/focus takeover where platform allows and wiring `sky-app` host hooks
+to real bar hide/restore/focus behavior (`OQ-AGENT-1`, `A-TAKEOVER`).
 
 ## R-AGENT-7 Production integration rule
 

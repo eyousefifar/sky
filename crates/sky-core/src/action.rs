@@ -10,6 +10,7 @@ use std::fmt;
 
 pub const MAX_STEPS: usize = 8;
 pub const MAX_TEXT_CHARS: usize = 5000;
+pub const MAX_ANSWER_CHARS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -304,11 +305,24 @@ impl Action {
     }
 
     /// Parse a JSON array of 1..=8 actions and validate the whole batch.
+    /// Also accepts a `{steps: [...]}` object with no other fields.
     pub fn parse_steps_value(value: &Value) -> Result<Vec<Action>, ActionError> {
-        let arr = value
-            .as_array()
-            .or_else(|| value.get("steps").and_then(Value::as_array))
-            .ok_or_else(|| ActionError::Malformed("expected a steps array".into()))?;
+        let arr = match value {
+            Value::Array(arr) => arr,
+            Value::Object(map) => {
+                for key in map.keys() {
+                    if key != "steps" {
+                        return Err(ActionError::Malformed(format!(
+                            "unexpected field '{key}' in steps object"
+                        )));
+                    }
+                }
+                map.get("steps")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| ActionError::Malformed("expected a steps array".into()))?
+            }
+            _ => return Err(ActionError::Malformed("expected a steps array".into())),
+        };
         let steps = arr
             .iter()
             .map(Action::from_value)
@@ -647,51 +661,173 @@ pub fn mutates(action: &Action) -> bool {
     )
 }
 
-/// JSON schema for constrained decoding of a model reply `{answer, steps}`.
-pub fn action_json_schema() -> Value {
-    let actions = [
-        "open",
-        "move",
-        "click",
-        "double_click",
-        "right_click",
-        "scroll",
-        "press",
-        "type",
-        "label",
-        "box",
-        "line",
-        "copy_region",
-        "record",
-        "wait",
-    ];
-    json!({
+fn coord_schema() -> Value {
+    json!({ "type": "number", "minimum": 0, "maximum": 1000 })
+}
+
+fn text_schema() -> Value {
+    json!({ "type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS })
+}
+
+fn region_size_schema() -> Value {
+    json!({ "type": "number", "exclusiveMinimum": 0, "maximum": 1000 })
+}
+
+/// One action object schema. Per-action branches keep required fields and
+/// bounds aligned with `Action::from_value` / `validate_action`. Cross-field
+/// rules JSON Schema cannot express (region `x+w <= 1000`, `y+h <= 1000`, open
+/// app aliases, chord grammar) remain enforced by the Rust validator.
+fn action_item_schema() -> Value {
+    let mut variants: Vec<Value> = Vec::new();
+    variants.push(json!({
         "type": "object",
-        "required": ["steps"],
-        "additionalProperties": false,
         "properties": {
-            "answer": { "type": "string", "maxLength": 2000 },
-            "steps": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": MAX_STEPS,
-                "items": {
-                    "type": "object",
-                    "required": ["action"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "action": { "type": "string", "enum": actions },
-                        "x": { "type": "number", "minimum": 0, "maximum": 1000 },
-                        "y": { "type": "number", "minimum": 0, "maximum": 1000 },
-                        "w": { "type": "number", "minimum": 0, "maximum": 1000 },
-                        "h": { "type": "number", "minimum": 0, "maximum": 1000 },
-                        "dy": { "type": "integer", "minimum": -3000, "maximum": 3000 },
-                        "seconds": { "type": "number", "minimum": 0, "maximum": 15 },
-                        "text": { "type": "string", "maxLength": MAX_TEXT_CHARS }
-                    }
-                }
-            }
-        }
+            "action": { "const": "open" },
+            "text": { "type": "string", "enum": app_allowlist() }
+        },
+        "required": ["action", "text"],
+        "additionalProperties": false
+    }));
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "move" },
+            "x": coord_schema(),
+            "y": coord_schema()
+        },
+        "required": ["action", "x", "y"],
+        "additionalProperties": false
+    }));
+    for name in ["click", "double_click", "right_click"] {
+        variants.push(json!({
+            "type": "object",
+            "properties": { "action": { "const": name } },
+            "required": ["action"],
+            "additionalProperties": false
+        }));
+        variants.push(json!({
+            "type": "object",
+            "properties": {
+                "action": { "const": name },
+                "x": coord_schema(),
+                "y": coord_schema()
+            },
+            "required": ["action", "x", "y"],
+            "additionalProperties": false
+        }));
+    }
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "scroll" },
+            "dy": { "type": "integer", "minimum": -3000, "maximum": 3000 }
+        },
+        "required": ["action", "dy"],
+        "additionalProperties": false
+    }));
+    for name in ["press", "type"] {
+        variants.push(json!({
+            "type": "object",
+            "properties": {
+                "action": { "const": name },
+                "text": text_schema()
+            },
+            "required": ["action", "text"],
+            "additionalProperties": false
+        }));
+    }
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "label" },
+            "text": text_schema(),
+            "x": coord_schema(),
+            "y": coord_schema()
+        },
+        "required": ["action", "text"],
+        "additionalProperties": false
+    }));
+    for name in ["box", "line"] {
+        variants.push(json!({
+            "type": "object",
+            "properties": {
+                "action": { "const": name },
+                "x": coord_schema(),
+                "y": coord_schema(),
+                "w": region_size_schema(),
+                "h": region_size_schema(),
+                "text": text_schema()
+            },
+            "required": ["action", "x", "y", "w", "h"],
+            "additionalProperties": false,
+            "description": "x+w <= 1000 and y+h <= 1000 are enforced by the validator."
+        }));
+    }
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "copy_region" },
+            "x": coord_schema(),
+            "y": coord_schema(),
+            "w": region_size_schema(),
+            "h": region_size_schema()
+        },
+        "required": ["action", "x", "y", "w", "h"],
+        "additionalProperties": false,
+        "description": "x+w <= 1000 and y+h <= 1000 are enforced by the validator."
+    }));
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "record" },
+            "seconds": { "type": "integer", "minimum": 1, "maximum": 15 }
+        },
+        "required": ["action", "seconds"],
+        "additionalProperties": false
+    }));
+    variants.push(json!({
+        "type": "object",
+        "properties": {
+            "action": { "const": "wait" },
+            "seconds": { "type": "number", "minimum": 0, "maximum": 10 }
+        },
+        "required": ["action", "seconds"],
+        "additionalProperties": false
+    }));
+    json!({ "type": "object", "oneOf": variants })
+}
+
+fn steps_array_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_STEPS,
+        "items": action_item_schema()
+    })
+}
+
+/// JSON schema for constrained decoding of a model reply. Accepts the canonical
+/// object shape (`answer` and/or `steps`) or a bare 1..=8 action array.
+pub fn action_json_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "answer": { "type": "string", "maxLength": MAX_ANSWER_CHARS },
+                    "steps": steps_array_schema()
+                },
+                "required": ["answer"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": { "steps": steps_array_schema() },
+                "required": ["steps"],
+                "additionalProperties": false
+            },
+            steps_array_schema()
+        ]
     })
 }
 
@@ -975,6 +1111,10 @@ mod tests {
         assert!(
             Action::parse_steps_str("{\"steps\":[{\"action\":\"scroll\",\"dy\":600}]}").is_ok()
         );
+        assert!(Action::parse_steps_str(
+            "{\"steps\":[{\"action\":\"scroll\",\"dy\":600}],\"confirmed\":true}"
+        )
+        .is_err());
         assert!(Action::parse_steps_str("not json").is_err());
     }
 
@@ -996,17 +1136,373 @@ mod tests {
         validate_steps(&steps).unwrap();
     }
 
+    /// Minimal JSON schema checker for the keyword subset emitted by
+    /// `action_json_schema`/`point_json_schema` (test-only; no extra deps).
+    fn schema_accepts(schema: &Value, instance: &Value) -> bool {
+        if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+            if branches
+                .iter()
+                .filter(|branch| schema_accepts(branch, instance))
+                .count()
+                != 1
+            {
+                return false;
+            }
+        }
+        if let Some(branches) = schema.get("anyOf").and_then(Value::as_array) {
+            if !branches
+                .iter()
+                .any(|branch| schema_accepts(branch, instance))
+            {
+                return false;
+            }
+        }
+        if let Some(expected) = schema.get("const") {
+            if instance != expected {
+                return false;
+            }
+        }
+        if let Some(options) = schema.get("enum").and_then(Value::as_array) {
+            if !options.contains(instance) {
+                return false;
+            }
+        }
+        if let Some(ty) = schema.get("type").and_then(Value::as_str) {
+            let ok = match ty {
+                "object" => instance.is_object(),
+                "array" => instance.is_array(),
+                "string" => instance.is_string(),
+                "number" => instance.is_number(),
+                "integer" => {
+                    instance.is_i64()
+                        || instance.is_u64()
+                        || instance
+                            .as_f64()
+                            .map(|n| n.is_finite() && n.fract() == 0.0)
+                            .unwrap_or(false)
+                }
+                "boolean" => instance.is_boolean(),
+                "null" => instance.is_null(),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if let Some(text) = instance.as_str() {
+            let chars = text.chars().count() as u64;
+            if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
+                if chars < min {
+                    return false;
+                }
+            }
+            if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+                if chars > max {
+                    return false;
+                }
+            }
+        }
+        if let Some(number) = instance.as_f64() {
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
+                if number < min {
+                    return false;
+                }
+            }
+            if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
+                if number > max {
+                    return false;
+                }
+            }
+            if let Some(exclusive) = schema.get("exclusiveMinimum").and_then(Value::as_f64) {
+                if number <= exclusive {
+                    return false;
+                }
+            }
+        }
+        if let Some(array) = instance.as_array() {
+            let len = array.len() as u64;
+            if let Some(min) = schema.get("minItems").and_then(Value::as_u64) {
+                if len < min {
+                    return false;
+                }
+            }
+            if let Some(max) = schema.get("maxItems").and_then(Value::as_u64) {
+                if len > max {
+                    return false;
+                }
+            }
+            if let Some(items) = schema.get("items") {
+                if !array.iter().all(|item| schema_accepts(items, item)) {
+                    return false;
+                }
+            }
+        }
+        if let Some(object) = instance.as_object() {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                if required
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|field| !object.contains_key(field))
+                {
+                    return false;
+                }
+            }
+            let closed = schema.get("additionalProperties") == Some(&Value::Bool(false));
+            let properties = schema.get("properties").and_then(Value::as_object);
+            for (key, value) in object {
+                match properties.and_then(|props| props.get(key)) {
+                    Some(prop_schema) => {
+                        if !schema_accepts(prop_schema, value) {
+                            return false;
+                        }
+                    }
+                    None if closed => return false,
+                    None => {}
+                }
+            }
+        }
+        true
+    }
+
     #[test]
-    fn schemas_are_objects_with_closed_action_enum() {
+    fn schemas_are_closed_and_aligned_with_action_defs() {
         let schema = action_json_schema();
-        let actions = schema["properties"]["steps"]["items"]["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap();
-        assert_eq!(actions.len(), 14);
-        assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"]["steps"]["maxItems"], 8);
+        let branches = schema["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 3);
+        assert_eq!(branches[0]["additionalProperties"], false);
+        assert_eq!(branches[1]["additionalProperties"], false);
+        assert_eq!(branches[0]["required"], json!(["answer"]));
+        assert_eq!(branches[1]["required"], json!(["steps"]));
+        assert_eq!(branches[2]["minItems"], 1);
+        assert_eq!(branches[2]["maxItems"], MAX_STEPS);
+
+        let items = &branches[2]["items"];
+        let variants = items["oneOf"].as_array().unwrap();
+        // 14 actions, with click/double_click/right_click split into
+        // no-coordinate and paired-coordinate branches (+3 branches).
+        assert_eq!(variants.len(), 17);
+        let names: Vec<&str> = variants
+            .iter()
+            .filter_map(|v| v["properties"]["action"]["const"].as_str())
+            .collect();
+        for action in [
+            "open",
+            "move",
+            "click",
+            "double_click",
+            "right_click",
+            "scroll",
+            "press",
+            "type",
+            "label",
+            "box",
+            "line",
+            "copy_region",
+            "record",
+            "wait",
+        ] {
+            assert!(names.contains(&action), "missing action branch {action}");
+        }
         let point = point_json_schema();
         assert_eq!(point["minItems"], 2);
         assert_eq!(point["maxItems"], 2);
+        assert_eq!(point["items"]["minimum"], 0);
+        assert_eq!(point["items"]["maximum"], 1000);
+    }
+
+    #[test]
+    fn schema_valid_actions_parse_and_validate() {
+        let schema = action_json_schema();
+        let actions = vec![
+            Action::Open {
+                text: "calculator".into(),
+            },
+            Action::Move { x: 0.0, y: 1000.0 },
+            Action::Click { x: None, y: None },
+            Action::Click {
+                x: Some(10.0),
+                y: Some(20.0),
+            },
+            Action::DoubleClick { x: None, y: None },
+            Action::DoubleClick {
+                x: Some(0.0),
+                y: Some(1000.0),
+            },
+            Action::RightClick { x: None, y: None },
+            Action::RightClick {
+                x: Some(999.0),
+                y: Some(1.0),
+            },
+            Action::Scroll { dy: -3000 },
+            Action::Scroll { dy: 3000 },
+            Action::Press {
+                text: "primary+t".into(),
+            },
+            Action::Type {
+                text: "Hello".into(),
+            },
+            Action::Label {
+                text: "Hi".into(),
+                x: 500.0,
+                y: 400.0,
+            },
+            Action::Box {
+                x: 0.0,
+                y: 0.0,
+                w: 1000.0,
+                h: 1000.0,
+                text: Some("Save".into()),
+            },
+            Action::Box {
+                x: 10.0,
+                y: 10.0,
+                w: 100.0,
+                h: 50.0,
+                text: None,
+            },
+            Action::Line {
+                x: 0.0,
+                y: 0.0,
+                w: 1000.0,
+                h: 1000.0,
+                text: None,
+            },
+            Action::CopyRegion {
+                x: 0.0,
+                y: 0.0,
+                w: 1000.0,
+                h: 1000.0,
+            },
+            Action::Record { seconds: 1 },
+            Action::Record { seconds: 15 },
+            Action::Wait { seconds: 0.0 },
+            Action::Wait { seconds: 10.0 },
+        ];
+        for action in &actions {
+            validate_action(action).unwrap();
+            let value = action.to_value();
+            assert!(
+                schema_accepts(&schema, &json!({ "steps": [value.clone()] })),
+                "steps-only schema rejected {value}"
+            );
+            assert!(
+                schema_accepts(&schema, &json!([value.clone()])),
+                "bare-array schema rejected {value}"
+            );
+            assert!(
+                schema_accepts(
+                    &schema,
+                    &json!({ "answer": "done", "steps": [value.clone()] })
+                ),
+                "answer+steps schema rejected {value}"
+            );
+            assert_eq!(Action::from_value(&value).unwrap(), *action);
+            assert_eq!(
+                serde_json::from_value::<Action>(value.clone()).unwrap(),
+                *action
+            );
+            assert!(Action::parse_steps_value(&json!([value.clone()])).is_ok());
+        }
+        for reply in [
+            json!({"answer": "just an answer"}),
+            json!({"steps": [{"action": "wait", "seconds": 0}]}),
+            json!([{"action": "wait", "seconds": 0}]),
+            json!({"answer": "ok", "steps": [{"action": "scroll", "dy": 600}]}),
+        ] {
+            assert!(schema_accepts(&schema, &reply), "reply {reply}");
+        }
+        let valid_point = point_json_schema();
+        for point in [json!([0, 0]), json!([250.5, 750.25]), json!([1000, 1000])] {
+            assert!(schema_accepts(&valid_point, &point), "point {point}");
+        }
+    }
+
+    #[test]
+    fn schema_rejects_invalid_shapes_and_parser_agrees() {
+        let schema = action_json_schema();
+        let wait_zero = json!({"action": "wait", "seconds": 0});
+        let nine = json!(vec![wait_zero; 9]);
+        let invalid_replies = vec![
+            json!({}),
+            json!({"answer": 5}),
+            json!({"answer": "ok", "confirmed": true}),
+            json!({"answer": "ok", "steps": []}),
+            json!({"steps": []}),
+            json!({"steps": "scroll"}),
+            json!({"steps": null}),
+            json!([]),
+            nine.clone(),
+            json!({"steps": nine}),
+            json!({"steps": [{"action": "explode"}]}),
+            json!({"answer": "x".repeat(2001)}),
+        ];
+        for reply in invalid_replies {
+            assert!(!schema_accepts(&schema, &reply), "reply {reply}");
+        }
+
+        let invalid_actions = vec![
+            json!({"action": "type"}),
+            json!({"action": "type", "text": ""}),
+            json!({"action": "type", "text": "a".repeat(5001)}),
+            json!({"action": "type", "text": "a", "extra": 1}),
+            json!({"action": "press", "text": ""}),
+            json!({"action": "open", "text": "terminal"}),
+            json!({"action": "move", "x": 0}),
+            json!({"action": "move", "x": -1, "y": 0}),
+            json!({"action": "click", "x": 10}),
+            json!({"action": "click", "y": 10}),
+            json!({"action": "click", "x": 0, "y": 1001}),
+            json!({"action": "double_click", "x": 1001, "y": 0}),
+            json!({"action": "right_click", "x": 0, "y": -0.1}),
+            json!({"action": "scroll", "dy": 3001}),
+            json!({"action": "scroll", "dy": 600.5}),
+            json!({"action": "label"}),
+            json!({"action": "label", "text": ""}),
+            json!({"action": "label", "text": "x", "x": 1001, "y": 0}),
+            json!({"action": "box", "x": 0, "y": 0, "w": 0, "h": 10}),
+            json!({"action": "box", "x": 0, "y": 0, "w": 10, "h": -1}),
+            json!({"action": "line", "x": 0, "y": 0, "w": 1001, "h": 10}),
+            json!({"action": "box", "x": 0, "y": 0, "w": 10, "h": 10, "text": ""}),
+            json!({"action": "copy_region", "x": 0, "y": 0, "w": 10}),
+            json!({"action": "copy_region", "x": 0, "y": 0, "w": 10, "h": 0}),
+            json!({"action": "record", "seconds": 0}),
+            json!({"action": "record", "seconds": 16}),
+            json!({"action": "record", "seconds": 1.5}),
+            json!({"action": "wait", "seconds": -0.1}),
+            json!({"action": "wait", "seconds": 10.1}),
+        ];
+        for action in invalid_actions {
+            let step = json!({ "steps": [{ "action": "wait", "seconds": 0 }, action.clone()] });
+            assert!(!schema_accepts(&schema, &step), "schema accepted {action}");
+            assert!(
+                Action::from_value(&action).is_err(),
+                "parser accepted {action}"
+            );
+        }
+
+        // Region sum bounds cannot be expressed in JSON Schema; the Rust
+        // validator remains the source of truth and rejects them.
+        for action in [
+            json!({"action": "box", "x": 900, "y": 0, "w": 200, "h": 10}),
+            json!({"action": "copy_region", "x": 0, "y": 990, "w": 10, "h": 20}),
+        ] {
+            assert!(schema_accepts(
+                &schema,
+                &json!({ "steps": [action.clone()] })
+            ));
+            assert!(Action::from_value(&action).is_err());
+        }
+
+        let point = point_json_schema();
+        for bad in [
+            json!([-1, 0]),
+            json!([0, 1001]),
+            json!([1]),
+            json!([1, 2, 3]),
+            json!([1, "2"]),
+            json!({"x": 1, "y": 2}),
+        ] {
+            assert!(!schema_accepts(&point, &bad), "point {bad}");
+        }
     }
 }

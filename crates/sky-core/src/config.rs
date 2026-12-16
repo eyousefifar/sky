@@ -139,6 +139,7 @@ pub enum FileRole {
 pub struct ModelFile {
     pub name: String,
     pub size_mib: f64,
+    pub size_bytes: u64,
     #[serde(default)]
     pub role: FileRole,
     #[serde(default)]
@@ -233,7 +234,11 @@ pub fn parse_models_toml(text: &str) -> Result<ModelsConfig, SkyError> {
             return Err(SkyError::Config(format!("model '{id}' has no license")));
         }
         for file in model.files.iter().chain(model.alt_files.iter()) {
-            if file.name.trim().is_empty() || !file.size_mib.is_finite() || file.size_mib <= 0.0 {
+            if file.name.trim().is_empty()
+                || !file.size_mib.is_finite()
+                || file.size_mib <= 0.0
+                || file.size_bytes == 0
+            {
                 return Err(SkyError::Config(format!(
                     "model '{id}' has an invalid file entry"
                 )));
@@ -295,8 +300,8 @@ pub enum Appearance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PointerMode {
-    Sensitive,
     #[default]
+    Sensitive,
     Standard,
     Controller,
 }
@@ -448,9 +453,26 @@ runtime = "x"
 title = "Bad"
 role = "vision"
 license = "MIT"
-files = [{ name = "a.gguf", size_mib = 10, role = "model" }]
+files = [{ name = "a.gguf", size_mib = 10, size_bytes = 10485760, role = "model" }]
 [profiles.p]
 model = "bad"
+"#;
+        assert!(parse_models_toml(text).is_err());
+    }
+
+    #[test]
+    fn manifest_file_requires_exact_size_bytes() {
+        let text = r#"
+schema = 1
+[serving]
+runtime = "x"
+[models.nosize]
+title = "No size bytes"
+role = "text"
+license = "MIT"
+files = [{ name = "a.gguf", size_mib = 10, role = "model" }]
+[profiles.p]
+model = "nosize"
 "#;
         assert!(parse_models_toml(text).is_err());
     }
@@ -477,8 +499,22 @@ model = "bad"
 
     #[test]
     fn pointer_modes_match_opensky_limits() {
+        assert_eq!(PointerMode::default(), PointerMode::Sensitive);
+        assert_eq!(Settings::default().pointer_mode, PointerMode::Sensitive);
+        assert_eq!(PointerMode::Sensitive.action_limit_px(), 5.0);
         assert_eq!(PointerMode::Sensitive.wait_limit_px(), 6.0);
         assert_eq!(PointerMode::Standard.action_limit_px(), 10.0);
         assert_eq!(PointerMode::Controller.action_limit_px(), 16.0);
+        for (mode, serialized) in [
+            (PointerMode::Sensitive, "\"sensitive\""),
+            (PointerMode::Standard, "\"standard\""),
+            (PointerMode::Controller, "\"controller\""),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), serialized);
+            assert_eq!(
+                serde_json::from_str::<PointerMode>(serialized).unwrap(),
+                mode
+            );
+        }
     }
 }

@@ -28,14 +28,19 @@ primary display. All model/action text is UTF-8, non-empty where required, ≤ 5
 `mutates(action)` = click/double/right/type/press/scroll/open/record. Labels/box/line are
 overlay-only; wait/copy_region do not mutate app state.
 
-`MAX_STEPS = 8`: batches must contain `1..=8` validated actions. Model reply shape:
-`{"answer"?: string, "steps"?: Action[]}` or a bare action array; `answer` ≤2000 chars;
-empty/missing steps mean answer-only. Point reply: JSON array `[x, y]` numbers 0..1000.
-Tool-call IDs are **not** part of the v1 schema (do not require/reject IDs); duplicate-ID
-rules from older docs are removed.
+`MAX_STEPS = 8`: batches must contain `1..=8` validated actions. Canonical model reply
+shape: JSON object with `answer` (≤ `MAX_ANSWER_CHARS=2000`) and/or `steps`, a steps-only
+object, or a bare action array; at least one of `answer`/`steps` is required; unknown
+top-level or steps-object fields are rejected. Empty/missing steps mean answer-only.
+Point reply: JSON array `[x, y]` numbers 0..1000. Tool-call IDs are **not** part of the
+v1 schema (do not require/reject IDs); duplicate-ID rules from older docs are removed.
 
-JSON schemas exposed to models live in `action_json_schema()` / `point_json_schema()` and
-must stay compatible with `Action::from_value`/`validate_steps`. Known exception:
+JSON schemas exposed to models live in `action_json_schema()` / `point_json_schema()`:
+closed per-action branches (required fields, paired click coords, coordinate/region
+bounds, `open` app enum, record integer 1..15, wait 0..10, non-empty/max text, batch
+1..8) and must stay compatible with `Action::from_value`/`validate_steps`. Region-sum
+and chord-grammar validation remain Rust-validator checks not fully expressible in JSON
+schema. Known exception:
 `ChatModelAdapter` omits generic `json_schema` for `lfm*` model names because the LFM
 native template returned invalid coords with it; it relies on prompt + parser/retry
 instead (see `docs/contracts/model.md`).
@@ -98,15 +103,16 @@ approval fields.
 Settings JSON (`~/.config/sky/settings.json`, `SKY_CONFIG_DIR` override; unknown fields
 rejected): `model_profile` default `"linux_fast"`, `language` (`auto|en|fa`, default auto),
 `appearance` (`system|light|dark`), `reduced_motion` false, `pointer_mode`
-(`sensitive|standard|controller`; schema default `standard`, but `Settings`/`AgentSettings`
-default to `Sensitive` 6/5 px — see `docs/open-questions.md` OQ-UI-2), `share_control_names`
+(`sensitive|standard|controller`, default `sensitive` 6/5 px consistently across
+`PointerMode`/`Settings`/`AgentSettings`), `share_control_names`
 false, `tts_enabled` true, `record_enabled` false, `onboarding_done` false, `window_x/y`
 optional, `logs_enabled` true. Atomic save via temp+rename.
 
 `models.toml` (schema 1, embedded in binary and parsed with `deny_unknown_fields`):
 - `[serving]` runtime string, `default_flags`, `notes`.
 - `[models.<id>]` title, role (`vision|text|omni|speech`), `hf_repo`, `files` list
-  (`name`, `size_mib`, `role` model/mmproj/draft/mtp, optional `repo`, `sha256` 64 hex),
+  (`name`, `size_mib`, exact `size_bytes` u64 > 0 required, `role` model/mmproj/draft/mtp,
+  optional `repo`, `sha256` 64 hex required for downloadable active files),
   optional `alt_files`, params/context/license/languages/notes; vision/omni models must
   include an mmproj file.
 - `[speech.asr.<id>]` / `[speech.tts.<id>]` catalog metadata (title/runtime/params/license/

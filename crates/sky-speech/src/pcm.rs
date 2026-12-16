@@ -5,6 +5,7 @@
 
 use crate::error::SpeechError;
 use hound::{SampleFormat, WavSpec, WavWriter};
+use std::borrow::Cow;
 use std::f32::consts::TAU;
 use std::io::Cursor;
 use std::path::Path;
@@ -108,6 +109,40 @@ fn f32_to_i16(value: f32) -> i16 {
         return 0;
     }
     (value.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
+}
+
+/// Fix data chunk length when a writer left it unset (`0`/`0xFFFFFFFF`) or
+/// longer than the actual payload (streaming WAV headers).
+fn patch_wav_data_len(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Cow::Borrowed(bytes);
+    }
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let declared = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        let data_start = offset + 8;
+        if id == b"data" {
+            let available = bytes.len() - data_start;
+            if declared == 0 || declared > available {
+                let mut out = bytes.to_vec();
+                out[offset + 4..offset + 8].copy_from_slice(&(available as u32).to_le_bytes());
+                return Cow::Owned(out);
+            }
+            return Cow::Borrowed(bytes);
+        }
+        let padded = declared.saturating_add(declared & 1);
+        match data_start.checked_add(padded) {
+            Some(next) if next <= bytes.len() => offset = next,
+            _ => break,
+        }
+    }
+    Cow::Borrowed(bytes)
 }
 
 /// Mono PCM audio in memory. `sample_rate` is kept so TTS output (24 kHz) and
@@ -267,12 +302,16 @@ impl PcmAudio {
         Ok(cursor.into_inner())
     }
 
-    /// Decode a mono 16-bit PCM WAV from bytes.
+    /// Decode a mono RIFF WAVE from bytes. Supports 16-bit int PCM and 32-bit
+    /// float PCM (Kokoro/Kokoros). Placeholder/zero data chunk sizes (common
+    /// when a streaming server does not backpatch the header) are clamped to
+    /// the available payload.
     pub fn from_wav(bytes: &[u8]) -> Result<Self, SpeechError> {
         if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
             return Err(SpeechError::Audio("not a RIFF WAVE payload".into()));
         }
-        let reader = hound::WavReader::new(Cursor::new(bytes))
+        let patched = patch_wav_data_len(bytes);
+        let reader = hound::WavReader::new(Cursor::new(patched.as_ref()))
             .map_err(|e| SpeechError::Audio(format!("wav decode: {e}")))?;
         let spec = reader.spec();
         if spec.channels != 1 {
@@ -281,16 +320,25 @@ impl PcmAudio {
                 spec.channels
             )));
         }
-        if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
-            return Err(SpeechError::Audio(format!(
-                "expected 16-bit int wav, got {:?} {}-bit",
-                spec.sample_format, spec.bits_per_sample
-            )));
-        }
-        let samples = reader
-            .into_samples::<i16>()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| SpeechError::Audio(format!("wav decode: {e}")))?;
+        let samples = match (spec.sample_format, spec.bits_per_sample) {
+            (SampleFormat::Int, 16) => reader
+                .into_samples::<i16>()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| SpeechError::Audio(format!("wav decode: {e}")))?,
+            (SampleFormat::Float, 32) => reader
+                .into_samples::<f32>()
+                .map(|sample| {
+                    sample
+                        .map(f32_to_i16)
+                        .map_err(|e| SpeechError::Audio(format!("wav decode: {e}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            (format, bits) => {
+                return Err(SpeechError::Audio(format!(
+                    "expected 16-bit int or 32-bit float mono wav, got {format:?} {bits}-bit"
+                )))
+            }
+        };
         Ok(PcmAudio::new(spec.sample_rate, samples))
     }
 
@@ -406,6 +454,41 @@ mod tests {
         let stereo = cursor.into_inner();
         let err = PcmAudio::from_wav(&stereo).unwrap_err();
         assert!(err.to_string().contains("mono"));
+    }
+
+    #[test]
+    fn wav_decode_accepts_float32_with_placeholder_sizes() {
+        // Kokoro/Kokoros writes IEEE float32 mono WAV with 0xFFFFFFFF size
+        // placeholders that are never backpatched.
+        let samples = [0.0f32, 0.5, -1.0, 2.0];
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&24_000u32.to_le_bytes());
+        wav.extend_from_slice(&(24_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&32u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        let decoded = PcmAudio::from_wav(&wav).unwrap();
+        assert_eq!(decoded.sample_rate(), 24_000);
+        assert_eq!(
+            decoded.samples(),
+            &[
+                0,
+                (0.5 * i16::MAX as f32).round() as i16,
+                -i16::MAX,
+                i16::MAX
+            ]
+        );
     }
 
     #[test]

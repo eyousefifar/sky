@@ -72,6 +72,8 @@ for mid, m in models.items():
             fail(f'models.toml: {mid}/{f.get("name")} missing valid sha256')
         if not (isinstance(f.get('size_mib'), (int, float)) and f['size_mib'] > 0):
             fail(f'models.toml: {mid}/{f.get("name")} invalid size_mib')
+        if not (isinstance(f.get('size_bytes'), int) and f['size_bytes'] > 0):
+            fail(f'models.toml: {mid}/{f.get("name")} missing/invalid exact size_bytes')
     if m.get('role') in ('vision', 'omni') and not any(f.get('role') == 'mmproj' for f in files):
         fail(f'models.toml: vision model {mid} has no mmproj file')
 for pid, pr in profiles.items():

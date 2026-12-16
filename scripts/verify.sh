@@ -14,3 +14,4 @@ cargo run -q -p sky-eval -- commands > eval/results/commands.json
 cargo run -q -p sky-eval -- injection > eval/results/injection.json
 cargo run -q -p sky-eval -- voice > eval/results/voice_fast_path.json
 cargo run -q -p sky-eval -- label --iterations 20 > eval/results/overlay_label.json
+cargo run -q -p sky-eval -- tasks > eval/results/tasks.json

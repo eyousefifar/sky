@@ -7,11 +7,15 @@ IDs (`A-*`); thresholds/clocks live only in `docs/acceptance.md`.
 
 ## Already landed foundation (do not rewrite from scratch)
 
-Verified deterministic pieces in `STATE.md`: `sky-core` action/parser/session/settings,
-`sky-platform` geometry/fakes/X11 driver/IPC/control-map logic, `sky-model` provider/
-supervisor/download/fakes, `sky-speech` PCM/endpointer/early-ASR pipeline/TTS queue/fakes,
-`sky-agent` router/prompt/guard/loop, `sky-eval` commands/injection/pointing/label/voice
-harnesses, GPUI shell modules. Gaps are tracked in `docs/open-questions.md` and `STATE.md`.
+Verified deterministic pieces in `STATE.md`: `sky-core` action/parser/session/settings
+(closed schema aligned with validator, Sensitive default), `sky-platform` geometry/fakes/
+X11 driver/IPC/control-map logic + portal (Screenshot+RemoteDesktop) + AT-SPI tree reader,
+`sky-model` provider/supervisor/download/fakes (metadata/VRAM/restart/checksum hardening),
+`sky-speech` PCM/endpointer/early-ASR pipeline/TTS queue/fakes + engine config factory,
+`sky-agent` router/prompt/guard/loop (point/action takeover monitoring), `sky-eval`
+commands/injection/pointing/label/voice/tasks harnesses with metadata+gates, `sky-app`
+production `TurnEngine`/single `Agent` path + GPUI shell/overlay timing hooks. Remaining
+gaps are tracked in `docs/open-questions.md`, `STATE.md`, and the slice notes below.
 
 ---
 
@@ -28,7 +32,7 @@ harnesses, GPUI shell modules. Gaps are tracked in `docs/open-questions.md` and 
   expectations changed by strict manifest (single model per profile; no experimental
   entries in active catalog).
 - Align `PointerMode` default and schema/validator mismatches enough to document or fix
-  (track remaining in `OQ-UI-2`, `OQ-EVAL-2`).
+  (landed in Wave 1; live-model reliability tracking remains in `OQ-EVAL-2`).
 
 **Verify:**
 ```bash
@@ -84,7 +88,8 @@ paint latency recorded for `A-OVERLAY-PAINT`; `STATE.md` updated.
 - Harden supervisor: `/props`/model metadata check, wait-for-VRAM-free before swap
   (poll/metric), crash monitor/restart policy, graceful stop then kill fallback, log path.
 - Pointing eval captures required metadata (machine/model/file/quant/flags/prompt/commit)
-  and checks both hit-rate and p50 latency gates.
+  and checks both hit-rate and p50 latency gates. **Status:** harness metadata/gate
+  implemented; live LFM3 rerun/record still required.
 
 **Verify:**
 ```bash
@@ -101,7 +106,7 @@ pointing meets `A-VISION-POINTING` on LFM3; `OQ-MODEL-5` closed or narrowed with
 ## S3 — Speech end-to-end + live engines + defaults
 
 **Covers:** `R-SPEECH-1..6`, `R-AGENT-7`, `A-VOICE-FAST`, `A-ASR-LIVE`, `A-BARGE-IN`,
-`A-SPEECH-LIVE`, `OQ-MODEL-3/4`, `OQ-SPEECH-1/2`, `OQ-UI-2` if applicable.
+`A-SPEECH-LIVE`, `OQ-MODEL-3/4`, `OQ-SPEECH-1/2`.
 **Build:**
 - Wire app PTT/mic + `SpeechPipeline` + `TtsRouter`/`SpeechQueue` through production
   `Agent`; Stop/barge-in stops capture/model/playback; honest errors when engines missing.
@@ -161,7 +166,9 @@ measured on Mac.
   `TurnHost` bar-overlap hide/restore/focus in app; test cancellation races.
 - Ensure fast-path trust/approval lists match `R-CORE-5`; review sheet uses Rust guard.
 - Build controlled fixture app window + 3 scripted multi-step tasks (10-task corpus S7);
-  run with local VLM; injection/cancellation/approval tests green.
+  run with local VLM; injection/cancellation/approval tests green. **Status:** task
+  schema/runner + 3 deterministic scripted cases exist (`sky-eval tasks`); live
+  fixture-app/VLM run remains.
 
 **Verify:**
 ```bash

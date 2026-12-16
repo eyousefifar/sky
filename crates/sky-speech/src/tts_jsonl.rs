@@ -10,12 +10,15 @@ use crate::pcm::{PcmAudio, TTS_SAMPLE_RATE};
 use crate::tts::{TtsEngine, TtsOptions};
 use serde_json::{Map, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+static OUT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct JsonLinesTtsConfig {
@@ -28,6 +31,11 @@ pub struct JsonLinesTtsConfig {
     /// Sample rate assumed for raw s16le responses and responses without an
     /// explicit `sample_rate` field.
     pub raw_sample_rate: u32,
+    /// Optional directory for sidecars that require an `"out"` WAV path in the
+    /// request and reply `{"ok":true}` without an inline audio payload
+    /// (Cilla/Hinata protocol). Each request gets a unique file which is
+    /// removed after it is read.
+    pub out_dir: Option<PathBuf>,
 }
 
 impl JsonLinesTtsConfig {
@@ -40,6 +48,7 @@ impl JsonLinesTtsConfig {
             timeout: Duration::from_secs(30),
             name: "json-lines-tts".into(),
             raw_sample_rate: TTS_SAMPLE_RATE,
+            out_dir: None,
         }
     }
 
@@ -70,6 +79,11 @@ impl JsonLinesTtsConfig {
 
     pub fn with_raw_sample_rate(mut self, rate: u32) -> Self {
         self.raw_sample_rate = rate;
+        self
+    }
+
+    pub fn with_out_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.out_dir = Some(dir.into());
         self
     }
 }
@@ -115,7 +129,7 @@ impl std::fmt::Debug for JsonLinesTts {
 }
 
 impl JsonLinesTts {
-    pub fn spawn(config: JsonLinesTtsConfig) -> Result<Self, SpeechError> {
+    pub fn spawn(mut config: JsonLinesTtsConfig) -> Result<Self, SpeechError> {
         if let Some(model) = &config.model_path {
             if !model.exists() {
                 return Err(SpeechError::Unavailable(format!(
@@ -123,6 +137,15 @@ impl JsonLinesTts {
                     model.display()
                 )));
             }
+        }
+        if let Some(dir) = config.out_dir.clone() {
+            let abs = if dir.is_absolute() {
+                dir
+            } else {
+                std::env::current_dir()?.join(dir)
+            };
+            std::fs::create_dir_all(&abs)?;
+            config.out_dir = Some(abs);
         }
         let mut command = Command::new(&config.program);
         command.args(&config.args);
@@ -264,9 +287,18 @@ fn decode_audio_bytes(bytes: &[u8], default_rate: u32) -> Result<PcmAudio, Speec
     Ok(PcmAudio::new(default_rate, samples))
 }
 
-fn request_line(text: &str, options: &TtsOptions) -> String {
+fn request_line(text: &str, options: &TtsOptions, id: Option<u64>, out: Option<&Path>) -> String {
     let mut map = Map::new();
+    if let Some(id) = id {
+        map.insert("id".into(), Value::Number(id.into()));
+    }
     map.insert("text".into(), Value::String(text.to_string()));
+    if let Some(out) = out {
+        map.insert(
+            "out".into(),
+            Value::String(out.to_string_lossy().into_owned()),
+        );
+    }
     if let Some(voice) = &options.voice {
         map.insert("voice".into(), Value::String(voice.clone()));
     }
@@ -295,9 +327,16 @@ enum ReadOutcome {
 }
 
 impl JsonLinesTts {
-    fn parse_response(&self, line: &str) -> Result<PcmAudio, SpeechError> {
+    fn parse_response(&self, line: &str, out_path: Option<&Path>) -> Result<PcmAudio, SpeechError> {
         let value: Value = serde_json::from_str(line)
             .map_err(|e| SpeechError::Tts(format!("invalid JSON from TTS sidecar: {e}")))?;
+        if value.get("ok").and_then(Value::as_bool) == Some(false) {
+            let msg = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("sidecar reported ok=false");
+            return Err(SpeechError::Tts(format!("TTS sidecar error: {msg}")));
+        }
         if let Some(err) = value.get("error") {
             let msg = err
                 .as_str()
@@ -342,6 +381,17 @@ impl JsonLinesTts {
                 }
             }
         }
+        if bytes.is_none() {
+            if let Some(path) = out_path {
+                let bytes_read = std::fs::read(path).map_err(|e| {
+                    SpeechError::Tts(format!(
+                        "cannot read TTS sidecar out file {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                bytes = Some(bytes_read);
+            }
+        }
         let bytes = bytes
             .ok_or_else(|| SpeechError::Tts("TTS sidecar response has no audio payload".into()))?;
         decode_audio_bytes(&bytes, raw_rate)
@@ -350,7 +400,16 @@ impl JsonLinesTts {
 
 impl TtsEngine for JsonLinesTts {
     fn synthesize(&self, text: &str, options: &TtsOptions) -> Result<PcmAudio, SpeechError> {
-        let line = request_line(text, options);
+        let (id, out_path) = match &self.config.out_dir {
+            Some(dir) => {
+                let seq = OUT_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let id = ((std::process::id() as u64) << 32) | (seq & 0xFFFF_FFFF);
+                let path = dir.join(format!("sky-tts-{}-{seq}.wav", std::process::id()));
+                (Some(id), Some(path))
+            }
+            None => (None, None),
+        };
+        let line = request_line(text, options, id, out_path.as_deref());
         let outcome = {
             let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
             let Some(session) = guard.as_mut() else {
@@ -373,8 +432,8 @@ impl TtsEngine for JsonLinesTts {
                 },
             }
         };
-        match outcome {
-            ReadOutcome::Line(resp) => self.parse_response(&resp),
+        let result = match outcome {
+            ReadOutcome::Line(resp) => self.parse_response(&resp, out_path.as_deref()),
             ReadOutcome::Timeout => {
                 self.terminate();
                 Err(SpeechError::Timeout(format!(
@@ -396,7 +455,11 @@ impl TtsEngine for JsonLinesTts {
                 self.terminate();
                 Err(SpeechError::Process(msg))
             }
+        };
+        if let Some(path) = &out_path {
+            let _ = std::fs::remove_file(path);
         }
+        result
     }
 
     fn name(&self) -> &str {
@@ -524,6 +587,61 @@ mod tests {
         let audio = tts.synthesize("hi", &TtsOptions::default()).unwrap();
         assert_eq!(audio.sample_rate(), 24_000);
         assert_eq!(audio.samples(), &[1, -1, 300, -300]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn out_dir_protocol_writes_out_field_cleans_temp_file_and_handles_ok_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = PcmAudio::tone(440.0, 30, 24_000, 0.2);
+        let wav_path = dir.path().join("voice.wav");
+        expected.write_wav_file(&wav_path).unwrap();
+        let capture = dir.path().join("requests.jsonl");
+        let out_dir = dir.path().join("nested/out");
+        let script = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"{}\"\n  out=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"out\":\"\\([^\"]*\\)\".*/\\1/p')\n  if [ -z \"$out\" ]; then printf '%s\\n' '{{\"ok\":false,\"error\":\"missing out\"}}'; continue; fi\n  cp \"{}\" \"$out\"\n  printf '%s\\n' '{{\"ok\":true}}'\ndone\n",
+            capture.display(),
+            wav_path.display()
+        );
+        let program = write_executable(dir.path(), "cilla_like.sh", &script);
+        let config = JsonLinesTtsConfig::new(&program)
+            .with_out_dir(&out_dir)
+            .with_timeout(Duration::from_secs(3));
+        let tts = JsonLinesTts::spawn(config).unwrap();
+        assert!(out_dir.is_dir());
+        let audio = tts.synthesize("سلام", &TtsOptions::default()).unwrap();
+        assert_eq!(audio, expected);
+        assert!(tts.is_running());
+        let lines: Vec<String> = std::fs::read_to_string(&capture)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 1);
+        let req: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(req["text"], "سلام");
+        assert!(req["id"].is_u64());
+        let out = req["out"].as_str().unwrap();
+        assert!(Path::new(out).is_absolute());
+        assert!(out.starts_with(&out_dir.to_string_lossy().to_string()));
+        // Temporary out WAV is removed after it is read.
+        let leftovers = std::fs::read_dir(&out_dir).unwrap().count();
+        assert_eq!(leftovers, 0);
+        drop(tts);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ok_false_response_is_reported_and_keeps_sidecar_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' '{\"ok\":false,\"error\":\"boom\"}'\ndone\n";
+        let program = write_executable(dir.path(), "fail_ok.sh", script);
+        let tts = JsonLinesTts::spawn(JsonLinesTtsConfig::new(&program)).unwrap();
+        let err = tts.synthesize("hi", &TtsOptions::default()).unwrap_err();
+        assert!(matches!(err, SpeechError::Tts(_)), "{err:?}");
+        assert!(err.to_string().contains("boom"));
+        assert!(tts.is_running());
+        drop(tts);
     }
 
     #[cfg(unix)]

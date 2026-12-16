@@ -72,6 +72,21 @@ impl ReviewState {
         self.guard.timeout_ms()
     }
 
+    /// Present a pending action owned by the production `sky_agent::Agent`
+    /// guard. The UI only displays it and reports the local decision back to
+    /// the agent's `Approver`; the agent guard remains the single authority and
+    /// consumes the decision exactly once.
+    pub fn present_pending(&mut self, pending: PendingAction) {
+        self.pending = Some(pending);
+        self.focus = ReviewFocus::AllowOnce;
+        self.last_error = None;
+    }
+
+    /// Clear local pending display without touching the agent guard.
+    pub fn dismiss(&mut self) {
+        self.pending = None;
+    }
+
     /// Propose an action from the model. Risky actions become a pending review;
     /// nothing is executed here. Invalid actions are rejected.
     pub fn propose_model_action(
@@ -154,6 +169,15 @@ impl ReviewState {
             let _ = self.guard.cancel_pending(Some(p.id));
         } else {
             self.guard.cancel();
+        }
+    }
+
+    /// How the focused button maps to a local decision in the production
+    /// approval flow (the agent guard consumes this one-shot decision).
+    pub fn focused_decision(&self) -> ApprovalDecision {
+        match self.focus {
+            ReviewFocus::AllowOnce => ApprovalDecision::AllowOnce,
+            ReviewFocus::Cancel => ApprovalDecision::Cancel,
         }
     }
 

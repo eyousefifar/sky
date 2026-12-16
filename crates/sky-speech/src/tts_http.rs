@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 pub struct HttpTts {
     endpoint: LoopbackEndpoint,
     default_voice: Option<String>,
+    model: Option<String>,
     timeout: Duration,
     name: String,
 }
@@ -21,6 +22,7 @@ impl HttpTts {
         Ok(Self {
             endpoint,
             default_voice: None,
+            model: None,
             timeout: Duration::from_secs(30),
             name: "http-tts".into(),
         })
@@ -28,6 +30,13 @@ impl HttpTts {
 
     pub fn with_voice(mut self, voice: impl Into<String>) -> Self {
         self.default_voice = Some(voice.into());
+        self
+    }
+
+    /// OpenAI-compatible servers (e.g. Kokoros) require a `model` field even
+    /// when they only serve one model.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
         self
     }
 
@@ -65,10 +74,23 @@ pub fn decode_tts_audio(body: &[u8]) -> Result<PcmAudio, SpeechError> {
     Ok(PcmAudio::new(TTS_SAMPLE_RATE, samples))
 }
 
-fn build_request_body(text: &str, voice: &str, options: &TtsOptions) -> Vec<u8> {
+fn build_request_body(
+    text: &str,
+    voice: &str,
+    model: Option<&str>,
+    options: &TtsOptions,
+) -> Vec<u8> {
     let mut map = Map::new();
+    // `input` is the OpenAI `/v1/audio/speech` field; keep `text` for simple
+    // loopback adapters that predate the OpenAI shape.
+    map.insert("input".into(), Value::String(text.to_string()));
     map.insert("text".into(), Value::String(text.to_string()));
-    map.insert("voice".into(), Value::String(voice.to_string()));
+    if !voice.is_empty() {
+        map.insert("voice".into(), Value::String(voice.to_string()));
+    }
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        map.insert("model".into(), Value::String(model.to_string()));
+    }
     map.insert("response_format".into(), Value::String("wav".into()));
     if let Some(speed) = options.speed {
         if let Some(n) = serde_json::Number::from_f64(speed as f64) {
@@ -94,7 +116,7 @@ impl TtsEngine for HttpTts {
             .clone()
             .or_else(|| self.default_voice.clone())
             .unwrap_or_default();
-        let body = build_request_body(text, &voice, options);
+        let body = build_request_body(text, &voice, self.model.as_deref(), options);
         let response = post_loopback(&self.endpoint, "application/json", &body, self.timeout)?;
         let _latency_ms = started.elapsed().as_millis() as u64;
         decode_tts_audio(&response)
@@ -132,9 +154,28 @@ mod tests {
         assert_eq!(req.header("content-type"), Some("application/json"));
         let body = req.json();
         assert_eq!(body["text"], "سلام می\u{200c}روم");
+        assert_eq!(body["input"], "سلام می\u{200c}روم");
         assert_eq!(body["voice"], "custom-voice");
         assert_eq!(body["response_format"], "wav");
         assert!(body.get("speed").is_none());
+    }
+
+    #[test]
+    fn http_tts_openai_fields_model_and_omits_empty_voice() {
+        let server =
+            TestServer::start(vec![ResponseSpec::ok_bytes("audio/pcm", &[1, 0, 255, 255])]);
+        let tts = HttpTts::new(server.url("/v1/audio/speech"))
+            .unwrap()
+            .with_model("kokoro");
+        let audio = tts.synthesize("hello", &TtsOptions::default()).unwrap();
+        assert_eq!(audio.samples(), &[1, -1]);
+        let reqs = server.finish();
+        let body = reqs[0].json();
+        assert_eq!(body["input"], "hello");
+        assert_eq!(body["text"], "hello");
+        assert_eq!(body["model"], "kokoro");
+        assert_eq!(body["response_format"], "wav");
+        assert!(body.get("voice").is_none());
     }
 
     #[test]

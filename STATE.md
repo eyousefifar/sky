@@ -4,61 +4,66 @@
 > **measured** (date/machine/command); everything else is **claim**/unverified. Work order
 > is in `ROADMAP.md`; unresolved items in `docs/open-questions.md`.
 
-Last updated: **2026-12-16** (docs rewrite + strict manifest baseline; code tree was being
-edited concurrently earlier on 2026-12-16 — re-run gates before claiming a slice done).
+Last updated: **2026-12-16** (Wave 1 complete: S1 production app path, S2 model
+supervisor/manifest, S4 Linux portal/AT-SPI, schema/agent/speech/eval hardening).
 
 ## Phase
 
-Workspace implementation foundation exists and builds/tests with the documented local
-GPUI sysroot env; the production app integration and live platform/speech/model slices are
-still in progress. Next slice: **S1** in `ROADMAP.md` (after S0 gates below pass).
+Wave 1 integrated and green. Next: **Wave 2** — app model download/load/stop + CLI
+`--download` wiring, app speech/mic/TTS path, macOS backend code, live speech bakeoff
+prep, fixture-task eval scaffolding/live checks, platform live consent/PipeWire follow-up.
 
 ## Crate status (verified 2026-12-16 unless noted)
 
 | Crate | Evidence | What works | Known gaps |
 |---|---|---|---|
-| `sky-core` | 27 tests pass | 14-action schema/validator/allowlist/chords, EN+FA parser with 15 s one-shot `"a little more"`, session epoch, strict `models.toml` parsing (single concrete profile ids + sha256), settings JSON. | Schema/validator alignment and answer-only shape tracked in `OQ-EVAL-2`; config file/env I/O is documented exception (`D-009`). |
-| `sky-platform` | 50 tests pass, 1 ignored live X11 | Geometry 0..1000 mapping incl. y-flip, `PlatformDriver` + `FakeDriver`, control map redaction/hints/local label match, takeover watchers, Unix socket IPC, Linux X11/XWayland driver (`x11rb` capture/RandR/XTEST, xdotool typing), portal/AT-SPI probe, `sky-probe` example, macOS skeleton. | `control_map()` returns `None` (AT-SPI tree reader not implemented); COSMIC ScreenCast/RemoteDesktop portal capture/input not implemented; active window null on this COSMIC session; macOS driver returns `Unavailable`; no global-hotkey/tray impl. Tracked OQ-PLAT-1..5. |
-| `sky-model` | 24 tests pass | `ChatModel` trait + loopback OpenAI-compatible client (streaming/non-stream/vision/JSON schema/cancel/think filter), `FakeChatModel`, `LlamaServer` supervisor (health/log/early-exit/timeout/kill+reap/Drop), single-active `ModelService` swap/unload, `models.toml` args, download helper with size/sha256 verification. | `/props` check, wait-for-VRAM-free swap, crash monitor/restart, graceful stop, app download/load wiring absent (OQ-MODEL-5). |
-| `sky-speech` | 100 tests pass, 2 ignored live cpal | 16 kHz/20 ms PCM/WAV/resample, energy VAD + endpointer (4 loud start, 14 prefix, 6 quiet early, 13 quiet end, 1500 cap), `SpeechPipeline` early-ASR/cancel/join, `FakeAsr`/`WhisperCliAsr`/`HttpAsr`, `FakeTts`/`HttpTts`/`JsonLinesTts`, script `TtsRouter` + sentence splitter, barge-in `SpeechQueue`, `CpalCapture`/`CpalPlayback`. | Real ASR/TTS engines not live-measured/baked off; Silero VAD not implemented; app mic/TTS wiring not done; defaults/candidates in OQ-MODEL-3/4 & OQ-SPEECH-1/2. |
-| `sky-agent` | 38 tests pass | Single prompt source (`prompt.rs`, untrusted wrapper/stable prefix/token budgets), router Fast/Point/AskAct/Chat, one-shot Rust-owned guard (45 s timeout/window change/cancel), `Agent` loop (fresh frame, hash-unchanged note, one correction retry, max 20 rounds, approval for risky actions, pointing marker only, opt-in hints, pointer takeover during AskAct model wait), `ChatModelAdapter` (skips generic schema for `lfm*` documented). | Takeover only pointer during AskAct wait (not actions/Point or keys/focus); bar-overlap hook not wired in app; app does not route turns through `Agent` yet (OQ-AGENT-1/2). |
-| `sky-eval` | 11 tests pass | `commands` (EN+FA parser/fast-path agent), `injection`, `pointing` (7-fixture + corrected checkbox box), `label` (in-process overlay callback), `voice` (synthetic endpointer/early-ASR/FakeAsr + fast-path). Fixtures/results under `eval/`. | Pointing/eval metadata incomplete (`meta.machine` empty, no model/quant/flags/prompt/commit); label measures callback not GPUI paint; voice uses FakeAsr not live ASR; pointing gate checks hits but not p50 latency; no live multi-step fixture tasks (OQ-EVAL-1/2, OQ-AGENT-3). |
-| `sky-app` | 37 tests pass (with sysroot env) | GPUI shell modules (bar/overlay/review/settings/onboarding/theme/input), CLI (`--toggle/--stop/--quit/--probe`), Unix socket IPC polling, event queue, workers, pure UI state machines, `AppStore` fast path/overlay/review/settings/onboarding logic, honest offline error. | Production path still uses app-side `LocalModelHttpBackend` raw chat prompt; does not use `sky_agent::Agent`/`ChatModelAdapter`/`ModelService`/speech. Model download/load/stop and mic remain stubs; i18n strings partly hard-coded English; no `#[gpui::test]` tests; GPUI smoke/overlay paint latency not measured. Tracked OQ-AGENT-2/UI-1..4. |
+| `sky-core` | 30 tests pass | 14-action schema/validator/allowlist/chords with closed per-action JSON schema matching validator; canonical reply shapes (answer and/or steps/bare array; unknown fields rejected); EN+FA parser with 15 s one-shot `"a little more"` and platform-aware parser (`mac`); session epoch; strict `models.toml` parsing (single concrete profile ids, `size_bytes` + sha256); settings JSON; pointer default Sensitive 6/5. | Region-sum/chord checks remain Rust-validator-only; config file/env I/O is documented exception (`D-009`); live LFM reliability tracked `OQ-EVAL-2`. |
+| `sky-platform` | 62 pass, 3 ignored live; fmt/clippy clean | Geometry 0..1000 mapping incl. y-flip; `PlatformDriver` + `FakeDriver`; control map redaction/hints/local label match; takeover watchers; Unix socket IPC; X11/XWayland driver (`x11rb` capture/RandR/XTEST, xdotool typing); `linux-portal` (`zbus`/tokio) Screenshot capture + RemoteDesktop session/input with request-close/timeout lifecycle and X11 fallback, selected on Wayland when usable with `SKY_PLATFORM_BACKEND=portal|x11`; bounded AT-SPI tree reader via zbus wired into `control_map()` + focused-window active-window fallback; probe reports backend/AT-SPI status; macOS skeleton. | No PipeWire ScreenCast frame stream (capture via Screenshot portal); live consent capture/input injection smoke pending; restore tokens in-memory only; AT-SPI toolkit coverage/multi-monitor primary geometry mismatch; no hotkey/tray impl; macOS returns `Unavailable`. Live tests: portal `CreateSession` handshake + AT-SPI focused-window walk passed. Tracked OQ-PLAT-1..5. |
+| `sky-model` | 38 tests pass | `ChatModel` + loopback OpenAI-compatible client (streaming/non-stream/vision/schema/cancel/think filter) + fake; `LlamaServer` supervisor: health, `/props`→`/v1/models` metadata verification (mismatch rejects/reaps; unavailable flagged), SIGTERM→SIGKILL cleanup/reap, early-exit/timeout; `ModelService` one-active swap verifies old PID gone + bounded Linux `nvidia-smi` VRAM-release wait, `check_running` + restart-once `ensure_running`; strict manifest requires exact `size_bytes`+sha256, download verifies both, rejects redirects/credentials, cleans partials. | App download/load/stop + CLI `--download` wiring and live smoke still open (`OQ-MODEL-5`). |
+| `sky-speech` | 113 pass, 4 ignored live | 16 kHz/20 ms PCM/WAV (16-bit + float32/placeholder sizes)/resample; energy VAD + endpointer (4/14/6/13/1500); `SpeechPipeline` early-ASR/cancel/await with epoch polling; ASR engines/fakes (`WhisperCliAsr`, `HttpAsr`, `FakeAsr`); TTS engines/fakes (`HttpTts` OpenAI fields, `JsonLinesTts` inline/path/out_dir/`ok:false`, `FakeTts`); script `TtsRouter`/sentence splitter; barge-in `SpeechQueue` with panic isolation; `CpalCapture`/`CpalPlayback`; `SpeechEnginesConfig` env factory (`SKY_SPEECH_*`, no hardcoded paths) + 2 ignored live tests. | Live engines not measured: no whisper.cpp/GGUF locally (cached faster-whisper Python), `eval/speech/*.wav` are identical synthetic clips invalid for accuracy bakeoff; Cilla needs token/long timeout; Silero VAD not implemented; app mic/TTS wiring not done. Tracked OQ-MODEL-3/4, OQ-SPEECH-1/2. |
+| `sky-agent` | 46 tests pass | Single prompt source (`prompt.rs`, untrusted wrapper/stable prefix/token budgets; answer-only/steps wording aligned); router Fast/Point/AskAct/Chat; one-shot Rust-owned guard (45 s timeout/window change/cancel); `Agent` loop (fresh frame, hash-unchanged note, one correction retry, max 20 rounds, approval for risky actions, pointing marker only, opt-in hints); pointer takeover monitor during AskAct+Point waits and action execution/wait; `TurnHost` overlap hide/restore incl. error tests; `AgentSettings.mac` parser wiring; `ChatModelAdapter` skips generic schema for `lfm*` documented; reply shape/unknown-field/answer-length validation. | Key/focus takeover where platform allows; app `TurnHost` bar-overlap still no-op; live multi-step fixture tasks pending. Tracked OQ-AGENT-1/3. |
+| `sky-eval` | 19 tests pass | `commands` (parser/fast-path agent), `injection`, `pointing` (7-fixture + corrected checkbox; metadata overrides; gate checks hits ≥6/7 AND p50 ≤2.5 s + target), `label` (in-process callback, honest `measures_gpui_paint=false`), `voice` (synthetic endpointer/early-ASR/FakeAsr; `asr_is_fake=true`, `measures_live_asr=false`), `tasks` (schema/loader/scorer + 3 deterministic scripted cases); metadata complete non-empty machine/session/commit/prompt fingerprint. | Live pointing rerun with new gate/metadata; real ASR/TTS eval; real GPUI paint; live fixture-app/VLM task run (`OQ-EVAL-1/2`, `OQ-AGENT-3`). |
+| `sky-app` | 44 tests pass (52 with `test-support`) | Production `TurnEngine`: one `sky_agent::Agent` on worker thread with `ChatModelAdapter`/`LocalChatModel`, adapters for Approver/OverlaySink/TurnHost, foreground wake; all typed turns (fast + model) route through it; app-side raw HTTP backend/duplicate dispatch removed; review UI forwards decisions to Rust guard; fast path/zero-model tests; epoch/turn-id stale drop; honest offline/disabled model+mic states; GPUI shell modules; CLI/IPC/probe; overlay callback/render/next-frame timing hooks + headless GPUI tests. | Model download/load/stop + CLI `--download` still stubs (explicit unavailable); mic/speech path not wired; `TurnHost` bar-overlap no-op; i18n strings partly hard-coded English; real COSMIC display `A-OVERLAY-PAINT` manual smoke pending; settings profile switch resets Agent one-shot parser state (optional `set_settings` improvement). The binary package is `sky-app` (`cargo run -p sky-app --bin sky`). |
 
-**Quality baseline (measured 2026-12-16):** `scripts/check-docs.sh` OK (3 models, 3
-profiles, 32 requirements, 16 acceptance ids, 10 decisions); `scripts/verify.sh` PASS
-(fmt check, clippy `-D warnings` all targets, `cargo test --workspace` **287 passed, 0
-failed, 3 ignored**, deterministic `commands`/`injection`/`voice`/`label` evals). Requires
-sourcing `~/.local/sky-sysroot/env.sh` (verify.sh does this automatically when present);
-without it the GPUI app link fails on missing `libxkbcommon-x11`.
+**Quality baseline (measured 2026-12-16 after Wave 1 integration):**
+- `scripts/check-docs.sh` OK (3 models, 3 profiles, 33 requirements, 16 acceptance ids, 11 decisions)
+- `scripts/verify.sh` PASS: fmt check, clippy `-D warnings` all targets, `cargo test
+  --workspace` **352 passed, 0 failed, 7 ignored**, deterministic evals
+  `commands`/`injection`/`voice`/`label`/`tasks`.
+- Requires sourcing `~/.local/sky-sysroot/env.sh` (verify.sh does this when present);
+  without it the GPUI app link fails on missing `libxkbcommon-x11`.
+- Flaky test fix applied: `LlamaServer::start` retries transient `ETXTBSY` spawn races
+  (parallel test fork/exec); metadata test accepts path/alias identity.
 
 **Docs/manifest baseline:** docs rewritten into contracts/acceptance/open-questions/
 testing/setup/decisions/reference; `models.toml` strict (single concrete model/speech ID
-per profile, sha256 pinned for all active files, experimental entries removed, split
-profile removed from active profiles); old planning files and ADR folder archived out of
-the normative tree.
+per profile, exact `size_bytes` + sha256 pinned for all active files, experimental entries
+removed, split profile removed from active profiles); old planning files and ADR folder
+archived out of the normative tree.
 
-## Measured on this machine (2026-12-16, Pop!_OS COSMIC, RTX 3080 Laptop 8 GB, rustc 1.100.1)
+## Deterministic harness (`eval/results/`, refreshed Wave 1)
 
-### Deterministic harness (`eval/results/`)
 - `commands.json`: parser **33 EN + 28 FA** all expected; fast-path agent **30/30 EN +
   25/25 FA**, zero model calls; only explicit `screenshot` captures.
-- `injection.json`: **10/10** labels handled (secret redaction/untrusted wrapper/normal kept).
+- `injection.json`: **10/10** labels handled.
 - `overlay_label.json`: 20 warm `label Hello` submits → in-process overlay callback p50
-  0.003 ms / p95 0.004 ms (**not** GPUI draw; see OQ-UI-4).
-- `voice_fast_path.json`: 20 synthetic 16 kHz clips (10 EN + 10 FA) through real endpointer/
+  ~0.0035 ms (not GPUI paint; see OQ-UI-4).
+- `voice_fast_path.json`: 20 synthetic clips (10 EN + 10 FA) through real endpointer/
   early-ASR pipeline with `FakeAsr` reference transcript + simulated 120 ms ASR: **10/10 EN
-  + 10/10 FA**, p50/p95 **260 ms** end-of-speech → dispatch, early ASR used on all 20, zero
-  model calls/captures. Validates pipeline structure, **not** live ASR accuracy.
-- `probe.json`: session `wayland`/`COSMIC`, `WAYLAND_DISPLAY=wayland-1`, `DISPLAY=:1`;
-  `linux-x11` driver connected, XTEST present; primary monitor `x11-35` 1920×1080 at
-  `(2560, 486)`; portals include ScreenCast v5/RemoteDesktop v2/Screenshot v2, no
-  GlobalShortcuts; AT-SPI bus reachable 7 apps, tree reader not implemented; active window
-  null; tools `xdotool`, `cosmic-screenshot`, `wl-copy`, `gdbus`, `busctl`.
+  + 10/10 FA**, p50/p95 **260 ms**, early ASR used on all 20, zero model calls/captures;
+  `asr_is_fake=true` (not live ASR accuracy).
+- `tasks.json`: **3/3** deterministic scripted AgentModel tasks,
+  `live_fixture_tasks_measured=false`.
+- `probe.json`: after Wave 1 probe selects `driver="linux-portal"`,
+  `portal_backend_available=true`, Screenshot v2/RemoteDesktop v2/ScreenCast v5, X11
+  fallback connected (`x11_connected=true`, XTEST present), `atspi_tree_reader` active;
+  active window resolved via AT-SPI (`Brave Browser`, 7 top-level apps); no GlobalShortcuts
+  portal; no pixels/base64.
 
-### Live local-model pointing (llama.cpp server-cuda image digest `sha256:758a9690…`, loopback :8099)
+## Live local-model pointing (measured 2026-12-16, `A-VISION-POINTING`)
+
 Stopped Docker `qwen38-9b-distill` (5.85 GiB) first. Full-resolution PNG input; warm-up
-excluded from p50/p95; all attempts counted. See `docs/acceptance.md` `A-VISION-POINTING`.
+excluded from p50/p95; all attempts counted.
 - **LFM3-VL-2B Q4_K_M + mmproj Q8_0** (`~/.cache/sky/models/lfm3_vl_2b/`, 2,507 MiB GPU
   used): **7/7 hits, p50 341 ms, p95 345 ms** (first request 768 ms). Skip generic
   `response_format` for `lfm*`; parse native `[{"point_2d":[x,y]}]`. 640px JPEG run: 6/7,
@@ -67,42 +72,38 @@ excluded from p50/p95; all attempts counted. See `docs/acceptance.md` `A-VISION-
   used, 14 s start): **4/7**, p50 664 ms / p95 747 ms (640px: 1/7). Below gate; not default
   for pointing (OQ-MODEL-1).
 - **Qwen3-VL-2B-Instruct Q4_K_M + mmproj F16** (`~/.cache/sky/models/qwen3_vl_2b/`,
-  3,525 MiB, 1.4 s): **5/7** (schema) / 4/7 (Opensky-style prompt no schema), p50 480 ms /
-  p95 560 ms. Below gate; evaluation fallback only.
-- Server warns `--cache-reuse` unsupported for multimodal (auto-disabled; removed from
-  `models.toml` default flags); prompt caching works (repeat prompt 1164→4 tokens observed).
-- Raw outputs: `eval/results/pointing_*.json`.
+  3,525 MiB, 1.4 s): **5/7** (schema) / 4/7 (no schema), p50 480 ms / p95 560 ms. Below
+  gate; evaluation fallback only.
+- Raw outputs: `eval/results/pointing_*.json` (need rerun with Wave 1 metadata/gate).
 
-## Machine facts (measured 2026-12-16)
+## Machine facts & assets (measured 2026-12-16)
 
-- Linux box: Pop!_OS, kernel 7.2.15, COSMIC Wayland (`XDG_CURRENT_DESKTOP=COSMIC`,
-  `WAYLAND_DISPLAY=wayland-1`, XWayland `DISPLAY=:1`), i7-11800H (8c/16t), 31 GiB RAM,
-  RTX 3080 Laptop 8 GB (driver 595.104, CUDA 13.2), rustc/cargo 1.100.1.
+- Linux box: Pop!_OS, COSMIC Wayland (`WAYLAND_DISPLAY=wayland-1`, XWayland `DISPLAY=:1`),
+  i7-11800H, 31 GiB RAM, RTX 3080 Laptop 8 GB, rustc/cargo 1.100.1.
 - GPUI Linux dev packages missing from apt without sudo; local sysroot script
-  `crates/sky-app/scripts/setup-linux-deps.sh` writes `~/.local/sky-sysroot/env.sh`;
-  `source` it before building/linking `sky-app`.
-- Model cache present: `~/.cache/sky/models/{lfm3_vl_2b,qwen3_5_4b,qwen3_vl_2b}/` (hashes
-  pinned in `models.toml`). `qwen38-9b-distill` container stopped for local model work;
-  restart manually if still needed.
-- Local speech assets from prior work untouched: `~/.cache/huggingface/hub` (Cilla,
-  faster-whisper), `~/Apps/hinata-voice` (Kokoro ONNX/voices, Kokoros, parakeet).
+  `crates/sky-app/scripts/setup-linux-deps.sh` writes `~/.local/sky-sysroot/env.sh`.
+- Model cache present: `~/.cache/sky/models/{lfm3_vl_2b,qwen3_5_4b,qwen3_vl_2b}/` (byte
+  sizes + sha256 pinned in `models.toml`). `qwen38-9b-distill` stopped.
+- Speech assets found (read-only): `~/Apps/hinata-voice` has Kokoros binary + Kokoro ONNX/
+  voices, Parakeet CLI/server + English model, sample EN wav; Cilla sidecar venv/model at
+  `/home/sixpath/Codes/hinata/app/sidecars/tts-cilla` with FA prompts; faster-whisper models
+  in `~/.cache/huggingface/hub` (Python sidecar, no whisper.cpp/GGUF). `eval/speech/*.wav`
+  are byte-identical synthetic clips (not valid for live ASR accuracy).
 
 ## Known gaps / risks
 
 Tracked with decision gates in `docs/open-questions.md`: OQ-MODEL-1..5, OQ-PLAT-1..5,
-OQ-UI-1..4, OQ-AGENT-1..3, OQ-EVAL-1/2, OQ-SPEECH-1/2. Highest priority for next slice:
-- S1: route `sky-app` through `sky_agent::Agent` + adapters; delete raw prompt backend/
-  duplicate turn loop; honest disabled states for model/mic actions; add GPUI overlay paint
-  timing/tests.
-- S2: wire app model download/load/stop + CLI `--download`; supervisor hardening; eval
-  metadata/latency gating.
-- S3: live speech engines/bake-off/mic/TTS integration; close speech defaults.
-- S4: COSMIC portals/AT-SPI/active window and macOS backend (or explicitly defer with
-  product decision; current claims are X11-only).
+OQ-UI-1/4 (OQ-UI-2 resolved), OQ-AGENT-1..3, OQ-EVAL-1/2, OQ-SPEECH-1/2. Wave 2 targets:
+- S2: wire app model download/load/stop + CLI `--download`; live swap/download smoke.
+- S3: app speech/mic/TTS wiring through production path; live bakeoff using discovered
+  assets (add real clips; ASR adapter/assets gap).
+- S4: macOS backend implementation; portal live consent capture/input smoke + PipeWire/
+  restore-token decision.
+- S5: app bar-overlap TurnHost + key/focus takeover; live fixture tasks; S6 UX/i18n/GPUI.
 
 ## Next
 
-Follow `ROADMAP.md` from S0 → S1. Run:
+Follow `ROADMAP.md` Wave 2. Run:
 
 ```bash
 source "$HOME/.local/sky-sysroot/env.sh" 2>/dev/null || true

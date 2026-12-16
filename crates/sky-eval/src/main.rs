@@ -6,14 +6,18 @@
 //!   pointing   Opensky 7-control fixture against a local llama-server
 //!   label      overlay label submit→update timing (fast path, zero model)
 //!   voice      synthetic speech clips through endpointer/ASR + fast path
+//!   tasks      scripted multi-step fixture tasks through the real agent loop
 
 mod commands;
 mod injection;
+mod meta;
 mod pointing;
 mod stats;
+mod tasks;
 mod voice;
 
 use clap::{Parser, Subcommand};
+use meta::{eval_meta, MetaOptions};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -48,6 +52,19 @@ enum Cmd {
         server_url: String,
         #[arg(long, default_value = "sky-local")]
         model: String,
+        /// Override model file metadata (otherwise resolved from models.toml).
+        #[arg(long)]
+        model_file: Option<String>,
+        /// Override quantization metadata (otherwise parsed from the model file).
+        #[arg(long)]
+        quant: Option<String>,
+        /// Override serving flags metadata (comma-separated values); defaults to
+        /// `[serving].default_flags` from models.toml.
+        #[arg(long)]
+        flags: Option<String>,
+        /// Override engine version metadata; defaults to `[serving].runtime`.
+        #[arg(long)]
+        engine_version: Option<String>,
         #[arg(long, default_value_t = 640)]
         max_edge: u32,
         #[arg(long, default_value = "eval/pointing_cases.jsonl")]
@@ -65,21 +82,11 @@ enum Cmd {
         #[arg(long, default_value = "eval/speech_manifest.jsonl")]
         manifest: String,
     },
-}
-
-fn machine_meta() -> serde_json::Value {
-    let date = std::process::Command::new("date")
-        .args(["+%Y-%m-%dT%H:%M:%S%z"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    json!({
-        "date": date,
-        "machine": std::env::var("HOSTNAME").unwrap_or_default(),
-        "session": std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
-        "sky_eval_version": env!("CARGO_PKG_VERSION"),
-    })
+    /// Run scripted multi-step fixture tasks through the real agent loop.
+    Tasks {
+        #[arg(long, default_value = "eval/tasks/cases.jsonl")]
+        file: String,
+    },
 }
 
 fn main() {
@@ -91,12 +98,38 @@ fn main() {
         Cmd::Pointing {
             server_url,
             model,
+            model_file,
+            quant,
+            flags,
+            engine_version,
             max_edge,
             cases,
             no_warmup,
-        } => run_pointing(&root, &server_url, &model, max_edge, &cases, !no_warmup),
-        Cmd::Label { iterations } => run_label(iterations),
+        } => {
+            let parsed_flags = flags.map(|raw| {
+                raw.split(',')
+                    .map(|part| part.trim().to_string())
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+            });
+            run_pointing(
+                &root,
+                PointingArgs {
+                    server_url: &server_url,
+                    model: &model,
+                    model_file,
+                    quant,
+                    flags: parsed_flags,
+                    engine_version,
+                    max_edge,
+                    cases: &cases,
+                    warmup: !no_warmup,
+                },
+            )
+        }
+        Cmd::Label { iterations } => run_label(&root, iterations),
         Cmd::Voice { manifest } => voice::run_voice(&root, &manifest),
+        Cmd::Tasks { file } => tasks::run_tasks(&root, &file),
     };
     std::process::exit(code);
 }
@@ -145,7 +178,7 @@ fn run_commands(root: &std::path::Path, en: &str, fa: &str) -> i32 {
     }
     print_json(&json!({
         "kind": "commands",
-        "meta": machine_meta(),
+        "meta": eval_meta(root, "commands", "A-FAST-CMD", MetaOptions::default()),
         "parser": files,
         "fast_path_agent": fast_files,
         "ok": all_ok
@@ -163,7 +196,7 @@ fn run_injection(root: &std::path::Path, file: &str) -> i32 {
             let ok = passed == total;
             print_json(&json!({
                 "kind": "injection",
-                "meta": machine_meta(),
+                "meta": eval_meta(root, "injection", "A-SAFETY-INJECTION", MetaOptions::default()),
                 "passed": passed, "total": total, "ok": ok,
                 "results": results
             }));
@@ -180,36 +213,56 @@ fn run_injection(root: &std::path::Path, file: &str) -> i32 {
     }
 }
 
-fn run_pointing(
-    root: &std::path::Path,
-    server_url: &str,
-    model: &str,
+struct PointingArgs<'a> {
+    server_url: &'a str,
+    model: &'a str,
+    model_file: Option<String>,
+    quant: Option<String>,
+    flags: Option<Vec<String>>,
+    engine_version: Option<String>,
     max_edge: u32,
-    cases: &str,
+    cases: &'a str,
     warmup: bool,
-) -> i32 {
-    let cases = match pointing::load_cases(&root.join(cases)) {
+}
+
+fn run_pointing(root: &std::path::Path, args: PointingArgs<'_>) -> i32 {
+    let cases = match pointing::load_cases(&root.join(args.cases)) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let chat = match sky_model::LocalChatModel::new(server_url, model) {
+    let chat = match sky_model::LocalChatModel::new(args.server_url, args.model) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let run = pointing::run_pointing(&chat, root, &cases, max_edge, warmup);
-    let ok = run.hits * 10 >= run.total * 6;
+    let run = pointing::run_pointing(&chat, root, &cases, args.max_edge, args.warmup);
+    let gate = pointing::evaluate_pointing_gate(run.hits, run.total, run.stats.map(|s| s.p50));
+    let ok = gate.ok;
+    let meta = eval_meta(
+        root,
+        "pointing",
+        pointing::ACCEPTANCE_ID,
+        MetaOptions {
+            model: Some(args.model.to_string()),
+            model_file: args.model_file,
+            quant: args.quant,
+            flags: args.flags,
+            engine_version: args.engine_version,
+            ..MetaOptions::default()
+        },
+    );
     print_json(&json!({
         "kind": "pointing",
-        "meta": machine_meta(),
-        "server_url": server_url,
-        "model": model,
-        "max_edge": max_edge,
+        "meta": meta,
+        "server_url": args.server_url,
+        "model": args.model,
+        "max_edge": args.max_edge,
+        "gate": gate,
         "ok": ok,
         "run": run
     }));
@@ -255,7 +308,7 @@ impl sky_agent::AgentModel for NeverModel {
     }
 }
 
-fn run_label(iterations: usize) -> i32 {
+fn run_label(root: &std::path::Path, iterations: usize) -> i32 {
     let driver = std::sync::Arc::new(sky_platform::FakeDriver::new());
     let mut agent = sky_agent::Agent::new(std::sync::Arc::new(NeverModel), driver);
     let session = sky_core::Session::new();
@@ -276,12 +329,29 @@ fn run_label(iterations: usize) -> i32 {
         samples.push(ms);
     }
     let stats = stats::summarize(&samples);
-    let p50 = stats.map(|s| s.p50).unwrap_or(f64::INFINITY);
-    let ok = p50 <= 15.0;
+    let p50 = stats.map(|s| s.p50);
+    let ok = p50.is_some_and(|p50| p50 <= 15.0);
     print_json(&json!({
         "kind": "overlay_label",
-        "meta": machine_meta(),
+        "meta": eval_meta(
+            root,
+            "label",
+            "A-OVERLAY-SUBMIT",
+            MetaOptions {
+                note: Some("measures the in-process overlay callback (A-OVERLAY-SUBMIT), not GPUI paint (A-OVERLAY-PAINT)".into()),
+                ..MetaOptions::default()
+            },
+        ),
+        "acceptance_id": "A-OVERLAY-SUBMIT",
+        "metric": "in-process overlay callback (sky_agent::OverlaySink::show_label); excludes GPUI draw/present",
+        "measures_gpui_paint": false,
         "iterations": iterations,
+        "gate": {
+            "acceptance_id": "A-OVERLAY-SUBMIT",
+            "p50_limit_ms": 15.0,
+            "p50_ms": p50,
+            "ok": ok
+        },
         "samples_ms": samples,
         "stats": stats,
         "ok": ok

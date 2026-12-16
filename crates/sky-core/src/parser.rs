@@ -754,6 +754,7 @@ fn is_little_more(text: &str) -> bool {
 #[derive(Debug)]
 pub struct LocalCommandParser {
     previous: Option<(Instant, i64)>,
+    mac: bool,
     /// Clock injection hook for tests.
     test_clock: Option<Instant>,
 }
@@ -768,8 +769,23 @@ impl LocalCommandParser {
     pub fn new() -> Self {
         Self {
             previous: None,
+            mac: false,
             test_clock: None,
         }
+    }
+
+    /// Platform-aware parser using macOS navigation chords when `mac` is true.
+    pub fn with_mac(mut self, mac: bool) -> Self {
+        self.mac = mac;
+        self
+    }
+
+    pub fn set_mac(&mut self, mac: bool) {
+        self.mac = mac;
+    }
+
+    pub fn mac(&self) -> bool {
+        self.mac
     }
 
     /// Test helper: freeze the parser's notion of "now".
@@ -802,7 +818,7 @@ impl LocalCommandParser {
                 }));
             }
         }
-        parse_command(input, language)
+        parse_with_platform(input, language, self.mac)
     }
 
     /// Record a dispatched local action so a follow-up scroll can reference it.
@@ -1070,6 +1086,28 @@ mod tests {
             LocalCommand::Action(Action::Press {
                 text: "primary+[".into()
             })
+        );
+        let mut mac_parser = LocalCommandParser::new().with_mac(true);
+        assert!(mac_parser.mac());
+        assert_eq!(
+            mac_parser.match_command("go back", Language::Auto),
+            Some(LocalCommand::Action(Action::Press {
+                text: "primary+[".into()
+            }))
+        );
+        assert_eq!(
+            LocalCommandParser::new().match_command("go back", Language::Auto),
+            Some(LocalCommand::Action(Action::Press {
+                text: "alt+left".into()
+            }))
+        );
+        mac_parser.set_mac(false);
+        assert!(!mac_parser.mac());
+        assert_eq!(
+            mac_parser.match_command("go back", Language::Auto),
+            Some(LocalCommand::Action(Action::Press {
+                text: "alt+left".into()
+            }))
         );
         assert_eq!(
             act("scroll to the top"),

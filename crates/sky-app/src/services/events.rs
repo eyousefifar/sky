@@ -1,22 +1,34 @@
 //! Thread-safe event queue from OS worker threads to the GPUI foreground loop.
 
-use sky_core::Action;
+use crate::state::overlay::OverlayUpdate;
+use sky_agent::{PendingAction, TurnOutcome};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
-    /// A driver action finished on a worker thread.
-    ActionResult {
+    /// Overlay draw emitted by the production `Agent` via its `OverlaySink`
+    /// adapter. Applied on the foreground only if the turn/epoch is current.
+    OverlayUpdate {
+        turn_id: u64,
         epoch: u64,
-        action: Action,
-        result: Result<String, String>,
-        elapsed_us: u64,
+        update: OverlayUpdate,
+        callback_at: Instant,
     },
-    /// A model/assistant request finished.
-    AssistantResult {
+    /// The agent loop proposed a risky model action and is blocked in
+    /// `Approver::review` waiting for a local one-shot decision.
+    ApprovalRequest {
+        turn_id: u64,
         epoch: u64,
-        result: Result<String, String>,
+        pending: PendingAction,
+    },
+    /// One production `Agent::submit` turn finished on the worker thread.
+    TurnFinished {
+        turn_id: u64,
+        epoch: u64,
+        outcome: Result<TurnOutcome, String>,
+        elapsed_us: u64,
     },
     /// Background model download/load/stop status message.
     ModelOperation {

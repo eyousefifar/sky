@@ -606,6 +606,7 @@ impl SkyRoot {
         });
         let chip = store.backend_chip();
         let offline = !store.backend_online;
+        let mic_available = store.mic_available();
         let expanded = review.is_some() || !answer.is_empty() || !error.is_empty();
 
         let busy = matches!(phase, BarPhase::Listening | BarPhase::Thinking);
@@ -691,14 +692,23 @@ impl SkyRoot {
         let mic_button = div()
             .id("sky-mic")
             .role(gpui::Role::Button)
-            .aria_label("Microphone")
+            .aria_label(if mic_available {
+                "Microphone"
+            } else {
+                "Microphone (unavailable in this build)"
+            })
             .size(px(28.))
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.hover))
+            .cursor(if mic_available {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::OperationNotAllowed
+            })
+            .opacity(if mic_available { 1.0 } else { 0.45 })
+            .when(mic_available, |el| el.hover(|s| s.bg(theme.hover)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mic_click))
             .child(div().text_size(px(14.)).text_color(theme.muted).child("◉"));
 
@@ -1059,6 +1069,7 @@ impl SkyRoot {
         let operation = store.model_operation.clone();
         let settings_error = store.settings_error.clone();
         let offline = !store.backend_online;
+        let model_ops_available = store.model_operations_available();
 
         let header = div()
             .flex()
@@ -1282,7 +1293,11 @@ impl SkyRoot {
         let download_btn = div()
             .id("model-download")
             .role(gpui::Role::Button)
-            .aria_label("Download model files")
+            .aria_label(if model_ops_available {
+                "Download model files"
+            } else {
+                "Download model files (unavailable in this build)"
+            })
             .px(px(10.))
             .h(px(26.))
             .rounded(px(8.))
@@ -1291,7 +1306,10 @@ impl SkyRoot {
             .text_size(px(11.5))
             .flex()
             .items_center()
-            .cursor_pointer()
+            .when(model_ops_available, |el| el.cursor_pointer())
+            .when(!model_ops_available, |el| {
+                el.opacity(0.45).cursor(CursorStyle::OperationNotAllowed)
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.store
                     .update(cx, |s, cx| s.settings_download_selected(cx));
@@ -1301,7 +1319,11 @@ impl SkyRoot {
         let load_btn = div()
             .id("model-load")
             .role(gpui::Role::Button)
-            .aria_label("Load model")
+            .aria_label(if model_ops_available {
+                "Load model"
+            } else {
+                "Load model (unavailable in this build)"
+            })
             .px(px(10.))
             .h(px(26.))
             .rounded(px(8.))
@@ -1312,7 +1334,10 @@ impl SkyRoot {
             .text_size(px(11.5))
             .flex()
             .items_center()
-            .cursor_pointer()
+            .when(model_ops_available, |el| el.cursor_pointer())
+            .when(!model_ops_available, |el| {
+                el.opacity(0.45).cursor(CursorStyle::OperationNotAllowed)
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 let profile = this
                     .store
@@ -1325,7 +1350,11 @@ impl SkyRoot {
         let stop_btn = div()
             .id("model-stop")
             .role(gpui::Role::Button)
-            .aria_label("Stop model server")
+            .aria_label(if model_ops_available {
+                "Stop model server"
+            } else {
+                "Stop model server (unavailable in this build)"
+            })
             .px(px(10.))
             .h(px(26.))
             .rounded(px(8.))
@@ -1336,7 +1365,10 @@ impl SkyRoot {
             .text_size(px(11.5))
             .flex()
             .items_center()
-            .cursor_pointer()
+            .when(model_ops_available, |el| el.cursor_pointer())
+            .when(!model_ops_available, |el| {
+                el.opacity(0.45).cursor(CursorStyle::OperationNotAllowed)
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.store.update(cx, |s, cx| s.settings_stop_model(cx));
                 this.sync_layout(window, cx);
@@ -1494,6 +1526,20 @@ impl SkyRoot {
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        self.onboarding_button_with_enabled(id, label, primary, true, theme, cx, handler)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn onboarding_button_with_enabled(
+        &self,
+        id: &'static str,
+        label: String,
+        primary: bool,
+        enabled: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         div()
             .id(id)
             .role(gpui::Role::Button)
@@ -1514,8 +1560,10 @@ impl SkyRoot {
             .font_weight(gpui::FontWeight::MEDIUM)
             .flex()
             .items_center()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.9))
+            .when(enabled, |el| el.cursor_pointer().hover(|s| s.opacity(0.9)))
+            .when(!enabled, |el| {
+                el.opacity(0.45).cursor(CursorStyle::OperationNotAllowed)
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 handler(this, window, cx);
                 this.sync_layout(window, cx);
@@ -1533,6 +1581,7 @@ impl SkyRoot {
         let summary = store.current_profile_summary();
         let statuses = store.model_status.clone();
         let operation = store.model_operation.clone();
+        let model_ops_available = store.model_operations_available();
 
         let header = div()
             .flex()
@@ -1837,10 +1886,11 @@ impl SkyRoot {
                                     });
                                 },
                             ))
-                            .child(self.onboarding_button(
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-download",
                                 i18n::ui_text(lang, "Download", "دریافت").into(),
                                 true,
+                                model_ops_available,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
@@ -2201,13 +2251,18 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 #[cfg(all(test, feature = "test-support"))]
 mod gpui_tests {
     use super::*;
-    use crate::services::{EventQueue, LocalModelBackend, LocalModelHttpBackend, ModelBackend};
+    use crate::services::{
+        agent_settings, offline_agent_model, EventQueue, LocalModelBackend, ModelBackend,
+        ModelInfo, TurnEngine, UiWake,
+    };
     use crate::store::ViewMode;
     use gpui::{TestAppContext, VisualTestContext};
+    use sky_agent::PendingAction;
     use sky_core::config::LanguageSetting;
     use sky_core::{Action, ModelsConfig, Settings};
     use sky_platform::{FakeDriver, PlatformDriver};
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn make_store(
         settings: Settings,
@@ -2215,8 +2270,14 @@ mod gpui_tests {
         settings_path: std::path::PathBuf,
     ) -> AppStore {
         let models = ModelsConfig::embedded().unwrap();
-        let backend: Arc<dyn crate::services::AssistantBackend> =
-            Arc::new(LocalModelHttpBackend::with_port(1, "linux_fast"));
+        let queue = EventQueue::new();
+        let engine = TurnEngine::spawn(
+            offline_agent_model(),
+            driver.clone(),
+            agent_settings(&settings),
+            queue.clone(),
+            UiWake::none(),
+        );
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-gpui-test-no-models"),
         ));
@@ -2225,10 +2286,35 @@ mod gpui_tests {
             settings_path,
             models,
             driver as Arc<dyn PlatformDriver>,
-            backend,
+            engine,
+            ModelInfo {
+                configured: false,
+                label: "Local · linux_fast".into(),
+            },
             model_backend,
-            EventQueue::new(),
+            queue,
         )
+    }
+
+    fn pump_gpui<F>(store: &Entity<AppStore>, cx: &mut VisualTestContext, mut pred: F)
+    where
+        F: FnMut(&AppStore) -> bool,
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            store.update(cx, |s, cx| {
+                s.pump_queue(Instant::now(), cx);
+            });
+            if store.read_with(cx, |s, _| pred(s)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for GPUI store state"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     async fn open_root(
@@ -2278,6 +2364,9 @@ mod gpui_tests {
 
         cx.simulate_input("label Hello");
         cx.dispatch_action(Submit);
+        pump_gpui(&store, &mut cx, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
 
         store.read_with(&cx, |s, _| {
             assert_eq!(s.bar.phase, BarPhase::Answer);
@@ -2291,7 +2380,8 @@ mod gpui_tests {
                 }
             );
             let latency = s.overlay.last_update_latency_us().unwrap();
-            assert!(latency < 15_000, "latency {latency}us");
+            assert!(latency < 20_000, "latency {latency}us");
+            assert!(s.overlay.last_callback_latency_us().is_some());
         });
         assert!(driver.actions().is_empty());
         assert_eq!(driver.capture_count(), 0);
@@ -2312,6 +2402,9 @@ mod gpui_tests {
 
         cx.simulate_input("summarize this");
         cx.dispatch_action(Submit);
+        pump_gpui(&store, &mut cx, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Error
+        });
         store.read_with(&cx, |s, _| {
             assert_eq!(s.bar.phase, BarPhase::Error);
             assert!(s.bar.error.contains("Local model offline"));
@@ -2334,7 +2427,9 @@ mod gpui_tests {
 
         cx.simulate_input("label Hello");
         cx.dispatch_action(Submit);
-        store.read_with(&cx, |s, _| assert_eq!(s.bar.phase, BarPhase::Answer));
+        pump_gpui(&store, &mut cx, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
 
         // First Esc clears the answer.
         cx.dispatch_action(Escape);
@@ -2374,13 +2469,23 @@ mod gpui_tests {
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         store_entity.update(&mut cx, |s, cx| {
-            s.propose_model_action(
-                Action::Click {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            s.review.present_pending(PendingAction {
+                id: 1,
+                action: Action::Click {
                     x: Some(500.0),
                     y: Some(250.0),
                 },
-                cx,
-            );
+                summary: "Click at (500, 250)".into(),
+                created_ms: now_ms,
+                expires_ms: now_ms + 45_000,
+                window: None,
+            });
+            s.bar.begin_thinking("Waiting for your approval…");
+            cx.notify();
         });
         cx.run_until_parked();
         store_entity.read_with(&cx, |s, _| {

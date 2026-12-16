@@ -1,26 +1,41 @@
 //! Transparent click-through overlay view (Wayland layer-shell on Linux
-//! COSMIC, transparent borderless fallback elsewhere). Renders labels, boxes
-//! and lines from `OverlayState`; never takes input.
+//! COSMIC, transparent borderless fallback elsewhere). Renders labels, boxes,
+//! lines and point markers from `OverlayState`; never takes input.
+//!
+//! Timing hooks: `OverlayRoot::render` records submit→render latency in
+//! `OverlayPaintMetrics::last_render_latency_us` and schedules a window
+//! next-frame callback that records submit→next-frame-presented latency in
+//! `last_paint_latency_us`. Both emit structured `overlay_render` /
+//! `overlay_paint` log events (latency fields, no pixels/text).
 
-use crate::state::overlay::{clamp_label_pill, Mark};
+use crate::services::log::log_event;
+use crate::state::overlay::{clamp_label_pill, Mark, OverlayPaintMetrics};
 use crate::store::AppStore;
 use crate::ui::theme::Theme;
 use gpui::prelude::*;
 use gpui::{div, px, rgba, IntoElement, ParentElement, Render, Styled, Subscription, Window};
 use sky_core::is_rtl_text;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
 
 pub struct OverlayRoot {
     pub store: gpui::Entity<AppStore>,
+    paint_metrics: Rc<RefCell<OverlayPaintMetrics>>,
     input_region_cleared: bool,
+    last_rendered_generation: u64,
     _subscription: Subscription,
 }
 
 impl OverlayRoot {
     pub fn new(store: gpui::Entity<AppStore>, cx: &mut gpui::Context<Self>) -> Self {
         let subscription = cx.observe(&store, |_, _, cx| cx.notify());
+        let paint_metrics = store.read_with(cx, |s, _| s.overlay_paint.clone());
         Self {
             store,
+            paint_metrics,
             input_region_cleared: false,
+            last_rendered_generation: 0,
             _subscription: subscription,
         }
     }
@@ -35,13 +50,45 @@ impl Render for OverlayRoot {
             window.set_input_region(Some(&[]));
             self.input_region_cleared = true;
         }
+        let metrics = self.paint_metrics.clone();
         let store = self.store.read(cx);
         let appearance = store.settings.appearance;
+        let generation = store.overlay.generation();
+        let submit_at = store.overlay.submit_at();
         let marks: Vec<Mark> = store.overlay.marks().to_vec();
         let theme = Theme::resolve(appearance, window.appearance());
         let vp = window.viewport_size();
         let vw = f32::from(vp.width).max(1.0);
         let vh = f32::from(vp.height).max(1.0);
+
+        if !marks.is_empty() && generation != self.last_rendered_generation {
+            if let Some(submit_at) = submit_at {
+                self.last_rendered_generation = generation;
+                let render_latency = metrics
+                    .borrow_mut()
+                    .record_render(submit_at, Instant::now());
+                log_event(
+                    "overlay_render",
+                    serde_json::json!({
+                        "generation": generation,
+                        "render_latency_us": render_latency,
+                    }),
+                );
+                let paint_metrics = metrics.clone();
+                window.on_next_frame(move |_, _| {
+                    let paint_latency = paint_metrics
+                        .borrow_mut()
+                        .record_paint(submit_at, Instant::now());
+                    log_event(
+                        "overlay_paint",
+                        serde_json::json!({
+                            "generation": generation,
+                            "paint_latency_us": paint_latency,
+                        }),
+                    );
+                });
+            }
+        }
 
         let children: Vec<gpui::AnyElement> = marks
             .into_iter()
@@ -144,11 +191,57 @@ impl Render for OverlayRoot {
                         .rounded(px(2.))
                         .into_any_element()
                 }
+                Mark::Point { x, y, label } => {
+                    let dot_x = x.clamp(0.0, 1000.0) / 1000.0 * vw;
+                    let dot_y = y.clamp(0.0, 1000.0) / 1000.0 * vh;
+                    let dot = div()
+                        .id(("overlay-point", x as u32 ^ (y as u32) << 8))
+                        .absolute()
+                        .left(px(dot_x - 7.0))
+                        .top(px(dot_y - 7.0))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(theme.accent)
+                        .border_2()
+                        .border_color(theme.overlay_text);
+                    let pill = label.map(|text| {
+                        let (_, _, px_x, px_y, pw, ph) = clamp_label_pill(&text, x, y, vw, vh);
+                        div()
+                            .id(("overlay-point-label", x as u32 ^ (y as u32) << 8))
+                            .absolute()
+                            .left(px(px_x))
+                            .top(px(px_y))
+                            .w(px(pw))
+                            .h(px(ph))
+                            .rounded_full()
+                            .bg(theme.overlay_pill)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(10.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.overlay_text)
+                                    .when(is_rtl_text(&text), |el| el.text_right())
+                                    .child(text),
+                            )
+                    });
+                    div()
+                        .id(("overlay-point-group", x as u32 ^ (y as u32) << 8))
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .size_full()
+                        .child(dot)
+                        .children(pill)
+                        .into_any_element()
+                }
             })
             .collect();
 
-        // Anchor dot for labels is drawn as part of the same loop result via
-        // extra children below (kept simple: label pills have an accent edge).
         div()
             .id("sky-overlay-root")
             .size_full()
@@ -162,7 +255,10 @@ impl Render for OverlayRoot {
 #[cfg(all(test, feature = "test-support"))]
 mod gpui_tests {
     use super::*;
-    use crate::services::{EventQueue, LocalModelBackend, LocalModelHttpBackend, ModelBackend};
+    use crate::services::{
+        agent_settings, offline_agent_model, EventQueue, LocalModelBackend, ModelBackend,
+        ModelInfo, TurnEngine, UiWake,
+    };
     use crate::store::AppStore;
     use crate::ui::theme::Theme;
     use gpui::{TestAppContext, VisualTestContext};
@@ -178,8 +274,14 @@ mod gpui_tests {
         };
         let models = ModelsConfig::embedded().unwrap();
         let driver = Arc::new(FakeDriver::new());
-        let backend: Arc<dyn crate::services::AssistantBackend> =
-            Arc::new(LocalModelHttpBackend::with_port(1, "linux_fast"));
+        let queue = EventQueue::new();
+        let engine = TurnEngine::spawn(
+            offline_agent_model(),
+            driver.clone(),
+            agent_settings(&settings),
+            queue.clone(),
+            UiWake::none(),
+        );
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-gpui-overlay-no-models"),
         ));
@@ -189,9 +291,13 @@ mod gpui_tests {
                 std::env::temp_dir().join("sky-overlay-test.json"),
                 models,
                 driver as Arc<dyn PlatformDriver>,
-                backend,
+                engine,
+                ModelInfo {
+                    configured: false,
+                    label: "Local · linux_fast".into(),
+                },
                 model_backend,
-                EventQueue::new(),
+                queue,
             )
         });
         let store_for_view = store_entity.clone();
@@ -219,9 +325,110 @@ mod gpui_tests {
             };
             assert_eq!(text, "Hello");
             assert_eq!((*x, *y), (500.0, 400.0));
+            let metrics = s.overlay_paint.borrow();
+            assert!(
+                metrics.last_render_latency_us.is_some(),
+                "render timing hook should record real GPUI render latency"
+            );
+            assert_eq!(metrics.render_count, 1);
         });
-        // Theme resolves for both appearances without panicking.
+        // Simulate the follow-up frame callback to record paint timing.
+        let _ = window.update(&mut cx, |_, window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            let metrics = s.overlay_paint.borrow();
+            assert!(
+                metrics.last_paint_latency_us.is_some(),
+                "paint timing hook should record next-frame latency"
+            );
+            assert!(metrics.paint_count >= 1);
+        });
         let _ = Theme::from_dark(true);
         let _ = Theme::from_dark(false);
+    }
+
+    #[gpui::test]
+    async fn overlay_records_callback_render_and_paint_timing_on_production_label(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let models = ModelsConfig::embedded().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let queue = EventQueue::new();
+        let engine = TurnEngine::spawn(
+            offline_agent_model(),
+            driver.clone(),
+            agent_settings(&settings),
+            queue.clone(),
+            UiWake::none(),
+        );
+        let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
+            std::env::temp_dir().join("sky-gpui-overlay-prod-no-models"),
+        ));
+        let store_entity = cx.new(|_| {
+            AppStore::new(
+                settings,
+                std::env::temp_dir().join("sky-overlay-prod-test.json"),
+                models,
+                driver as Arc<dyn PlatformDriver>,
+                engine,
+                ModelInfo {
+                    configured: false,
+                    label: "Local · linux_fast".into(),
+                },
+                model_backend,
+                queue,
+            )
+        });
+        let store_for_view = store_entity.clone();
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), move |_window, cx| {
+                    cx.new(|cx| OverlayRoot::new(store_for_view, cx))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        store_entity.update(&mut cx, |s, cx| {
+            s.submit_text_no_cx("label Hello");
+            cx.notify();
+        });
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            store_entity.update(&mut cx, |s, cx| {
+                s.pump_queue(Instant::now(), cx);
+            });
+            if store_entity.read_with(&cx, |s, _| s.completed_turns >= 1) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "production label turn timed out");
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        cx.run_until_parked();
+        let _ = window.update(&mut cx, |_, window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(
+                s.overlay.marks()[0],
+                crate::state::overlay::Mark::Label {
+                    text: "Hello".into(),
+                    x: 500.0,
+                    y: 400.0
+                }
+            );
+            assert!(s.overlay.last_callback_latency_us().is_some());
+            let metrics = s.overlay_paint.borrow();
+            assert!(metrics.last_render_latency_us.is_some());
+            assert!(metrics.last_paint_latency_us.is_some());
+        });
     }
 }

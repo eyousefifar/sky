@@ -4,14 +4,16 @@
 //! `TurnHost` and `Approver`; tests use deterministic fakes.
 
 use crate::guard::{ApprovalDecision, Guard, GuardDecision, PendingAction};
-use crate::prompt::{build_prompt_bundle, TurnKind};
+use crate::prompt::{build_prompt_bundle, PromptBundle, TurnKind, MAX_ANSWER_CHARS};
 use crate::router::{route, Route};
 use serde_json::Value;
 use sky_core::{
     config::PointerMode, mutates, needs_review, Action, Language, LocalCommand, LocalCommandParser,
     Session, SkyError,
 };
-use sky_platform::{watch_movement, ClickKind, ControlMap, Frame, NormRect, PlatformDriver};
+use sky_platform::{
+    moved_during_action, watch_movement, ClickKind, ControlMap, Frame, NormRect, PlatformDriver,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -166,6 +168,7 @@ impl Agent {
 
     pub fn with_settings(mut self, settings: AgentSettings) -> Self {
         self.guard = Guard::new(settings.approval_timeout_ms);
+        self.parser.set_mac(settings.mac);
         self.settings = settings;
         self
     }
@@ -232,6 +235,49 @@ impl Agent {
         }
     }
 
+    /// Call the model with the session epoch wired into the cancel closure, and
+    /// (when requested) pointer takeover monitoring. `Ok(None)` means takeover
+    /// or cancellation invalidated the call and its result must be dropped.
+    fn call_model(
+        &self,
+        bundle: &PromptBundle,
+        frame: Option<&Frame>,
+        session: &Session,
+        guard: &sky_core::EpochGuard,
+        watch_takeover: bool,
+    ) -> Result<Option<String>, SkyError> {
+        let cancel_session = session.clone();
+        let cancel_epoch = guard.epoch();
+        let cancel = move || !cancel_session.is_current(cancel_epoch);
+        if watch_takeover && self.settings.watch_takeover {
+            let monitor = TakeoverMonitor::start(&self.driver, session, self.settings.pointer_mode);
+            let result = self.model.complete(
+                &bundle.system,
+                &bundle.user,
+                frame,
+                bundle.schema.as_ref(),
+                bundle.max_tokens,
+                &cancel,
+            );
+            let tripped = monitor.finish();
+            if tripped || !guard.is_current() {
+                return Ok(None);
+            }
+            result.map(Some)
+        } else {
+            self.model
+                .complete(
+                    &bundle.system,
+                    &bundle.user,
+                    frame,
+                    bundle.schema.as_ref(),
+                    bundle.max_tokens,
+                    &cancel,
+                )
+                .map(Some)
+        }
+    }
+
     fn run_fast(
         &mut self,
         cmd: LocalCommand,
@@ -265,7 +311,7 @@ impl Agent {
                     )));
                 }
                 guard.check()?;
-                self.execute_action(&action, overlay, host, session)?;
+                self.execute_action(&action, overlay, host, session, guard)?;
                 guard.check()?;
                 self.parser.completed(&action);
                 let mut out = TurnOutcome::done("fast", fast_feedback(&action));
@@ -313,17 +359,10 @@ impl Agent {
             None,
         );
         let mut observation: Option<String> = None;
-        let cancel_session = session.clone();
-        let cancel_epoch = guard.epoch();
-        let cancel = move || !cancel_session.is_current(cancel_epoch);
-        let mut raw = self.model.complete(
-            &bundle.system,
-            &bundle.user,
-            Some(&frame),
-            bundle.schema.as_ref(),
-            bundle.max_tokens,
-            &cancel,
-        )?;
+        let mut raw = match self.call_model(&bundle, Some(&frame), session, guard, true)? {
+            Some(raw) => raw,
+            None => return Ok(cancelled_outcome("user took control")),
+        };
         guard.check()?;
         let mut point = parse_point(&raw);
         if point.is_err() {
@@ -333,14 +372,12 @@ impl Agent {
                 bundle.user,
                 point.as_ref().err().unwrap_or(&String::new())
             );
-            raw = self.model.complete(
-                &bundle.system,
-                &user,
-                Some(&frame),
-                bundle.schema.as_ref(),
-                bundle.max_tokens,
-                &cancel,
-            )?;
+            let mut retry_bundle = bundle.clone();
+            retry_bundle.user = user;
+            raw = match self.call_model(&retry_bundle, Some(&frame), session, guard, true)? {
+                Some(raw) => raw,
+                None => return Ok(cancelled_outcome("user took control")),
+            };
             guard.check()?;
             point = parse_point(&raw);
         }
@@ -402,35 +439,15 @@ impl Agent {
                 observation.as_deref(),
                 screen_changed,
             );
-            let cancel_session = session.clone();
-            let cancel_epoch = guard.epoch();
-            let cancel = move || !cancel_session.is_current(cancel_epoch);
-
-            let raw = if kind == TurnKind::AskAct && self.settings.watch_takeover {
-                let monitor =
-                    TakeoverMonitor::start(&self.driver, session, self.settings.pointer_mode);
-                let result = self.model.complete(
-                    &bundle.system,
-                    &bundle.user,
-                    frame.as_ref(),
-                    bundle.schema.as_ref(),
-                    bundle.max_tokens,
-                    &cancel,
-                );
-                let tripped = monitor.finish();
-                if tripped || !guard.is_current() {
-                    return Ok(cancelled_outcome("user took control"));
-                }
-                result?
-            } else {
-                self.model.complete(
-                    &bundle.system,
-                    &bundle.user,
-                    frame.as_ref(),
-                    bundle.schema.as_ref(),
-                    bundle.max_tokens,
-                    &cancel,
-                )?
+            let raw = match self.call_model(
+                &bundle,
+                frame.as_ref(),
+                session,
+                guard,
+                kind == TurnKind::AskAct,
+            )? {
+                Some(raw) => raw,
+                None => return Ok(cancelled_outcome("user took control")),
             };
             if !guard.is_current() {
                 return Ok(cancelled_outcome("cancelled"));
@@ -534,7 +551,7 @@ impl Agent {
                     }
                 }
                 guard.check()?;
-                self.execute_action(step, overlay, host, session)?;
+                self.execute_action(step, overlay, host, session, guard)?;
                 guard.check()?;
                 if mutates(step) {
                     mutated = true;
@@ -576,8 +593,9 @@ impl Agent {
         overlay: &mut dyn OverlaySink,
         host: &mut dyn TurnHost,
         session: &Session,
+        guard: &sky_core::EpochGuard,
     ) -> Result<(), SkyError> {
-        let _ = session;
+        guard.check()?;
         sky_core::validate_action(action)?;
         host.log("action", serde_json::json!({"action": action.name()}));
         let target_rect = match action {
@@ -596,72 +614,133 @@ impl Agent {
             } => Some(point_rect(*x, *y)),
             _ => None,
         };
+        // Pointer takeover around action execution: pointer-target actions aim
+        // for their target; other actions sample the pointer before running.
+        let pointer_expected = if self.settings.watch_takeover {
+            match action {
+                Action::Move { x, y } => Some((*x, *y)),
+                Action::Click {
+                    x: Some(x),
+                    y: Some(y),
+                }
+                | Action::DoubleClick {
+                    x: Some(x),
+                    y: Some(y),
+                }
+                | Action::RightClick {
+                    x: Some(x),
+                    y: Some(y),
+                } => Some((*x, *y)),
+                _ => self.driver.pointer_position().ok(),
+            }
+        } else {
+            None
+        };
         let hidden = target_rect
             .as_ref()
             .map(|r| host.hide_if_overlapping(r))
             .unwrap_or(false);
-        let result = match action {
-            Action::Open { text } => self.driver.open_app(text),
-            Action::Move { x, y } => self.driver.move_pointer(*x, *y),
-            Action::Click { x, y } => self.driver.click(ClickKind::Left, x.zip(*y)),
-            Action::DoubleClick { x, y } => self.driver.click(ClickKind::Double, x.zip(*y)),
-            Action::RightClick { x, y } => self.driver.click(ClickKind::Right, x.zip(*y)),
-            Action::Scroll { dy } => self.driver.scroll(*dy),
-            Action::Press { text } => self.driver.press(text),
-            Action::Type { text } => self.driver.type_text(text),
-            Action::Label { text, x, y } => {
-                overlay.show_label(text, *x, *y);
-                Ok(())
-            }
-            Action::Box { x, y, w, h, text } => {
-                overlay.show_box(text.as_deref(), *x, *y, *w, *h);
-                Ok(())
-            }
-            Action::Line { x, y, w, h, text } => {
-                overlay.show_line(text.as_deref(), *x, *y, *w, *h);
-                Ok(())
-            }
-            Action::CopyRegion { x, y, w, h } => {
-                let frame = self.driver.capture_screen()?;
-                let rect = if *x == 0.0 && *y == 0.0 && *w == 1000.0 && *h == 1000.0 {
-                    None
-                } else {
-                    Some(NormRect {
-                        x: *x,
-                        y: *y,
-                        w: *w,
-                        h: *h,
-                    })
-                };
-                host.copy_screenshot(&frame, rect)
-            }
-            Action::Record { seconds } => {
-                if !self.settings.record_enabled {
-                    Err(SkyError::Unavailable(
-                        "screen recording is disabled in settings".into(),
-                    ))
-                } else {
-                    host.record_screen(*seconds)
+        let result = (|| -> Result<(), SkyError> {
+            match action {
+                Action::Open { text } => self.driver.open_app(text),
+                Action::Move { x, y } => self.driver.move_pointer(*x, *y),
+                Action::Click { x, y } => self.driver.click(ClickKind::Left, x.zip(*y)),
+                Action::DoubleClick { x, y } => self.driver.click(ClickKind::Double, x.zip(*y)),
+                Action::RightClick { x, y } => self.driver.click(ClickKind::Right, x.zip(*y)),
+                Action::Scroll { dy } => self.driver.scroll(*dy),
+                Action::Press { text } => self.driver.press(text),
+                Action::Type { text } => self.driver.type_text(text),
+                Action::Label { text, x, y } => {
+                    overlay.show_label(text, *x, *y);
+                    Ok(())
+                }
+                Action::Box { x, y, w, h, text } => {
+                    overlay.show_box(text.as_deref(), *x, *y, *w, *h);
+                    Ok(())
+                }
+                Action::Line { x, y, w, h, text } => {
+                    overlay.show_line(text.as_deref(), *x, *y, *w, *h);
+                    Ok(())
+                }
+                Action::CopyRegion { x, y, w, h } => {
+                    let frame = self.driver.capture_screen()?;
+                    let rect = if *x == 0.0 && *y == 0.0 && *w == 1000.0 && *h == 1000.0 {
+                        None
+                    } else {
+                        Some(NormRect {
+                            x: *x,
+                            y: *y,
+                            w: *w,
+                            h: *h,
+                        })
+                    };
+                    host.copy_screenshot(&frame, rect)
+                }
+                Action::Record { seconds } => {
+                    if !self.settings.record_enabled {
+                        Err(SkyError::Unavailable(
+                            "screen recording is disabled in settings".into(),
+                        ))
+                    } else {
+                        host.record_screen(*seconds)
+                    }
+                }
+                Action::Wait { seconds } => {
+                    if !self.settings.watch_takeover {
+                        if *seconds > 0.0 {
+                            std::thread::sleep(Duration::from_secs_f32(*seconds));
+                        }
+                        return Ok(());
+                    }
+                    let deadline = Instant::now() + Duration::from_secs_f32(*seconds);
+                    loop {
+                        guard.check()?;
+                        if let Some(expected) = pointer_expected {
+                            if let Ok(current) = self.driver.pointer_position() {
+                                if moved_during_action(
+                                    self.settings.pointer_mode,
+                                    expected,
+                                    current,
+                                ) {
+                                    session.bump();
+                                    return Err(SkyError::Cancelled);
+                                }
+                            }
+                        }
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return Ok(());
+                        }
+                        let remaining = deadline.saturating_duration_since(now);
+                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                    }
                 }
             }
-            Action::Wait { seconds } => {
-                if *seconds > 0.0 {
-                    std::thread::sleep(Duration::from_secs_f32(*seconds));
-                }
-                Ok(())
-            }
-        };
+        })();
         if hidden {
             host.restore_bar();
         }
-        result
+        guard.check()?;
+        if self.settings.watch_takeover {
+            if let (Some(expected), Ok(current)) =
+                (pointer_expected, self.driver.pointer_position())
+            {
+                if moved_during_action(self.settings.pointer_mode, expected, current) {
+                    session.bump();
+                    return Err(SkyError::Cancelled);
+                }
+            }
+        }
+        result?;
+        guard.check()?;
+        Ok(())
     }
 }
 
 fn point_rect(x: f32, y: f32) -> NormRect {
     NormRect {
-        x: (x - 5.0).clamp(0.0, 995.0),
-        y: (y - 5.0).clamp(0.0, 995.0),
+        x: (x - 5.0).clamp(0.0, 990.0),
+        y: (y - 5.0).clamp(0.0, 990.0),
         w: 10.0,
         h: 10.0,
     }
@@ -803,16 +882,32 @@ fn parse_reply(raw: &str) -> Result<(Option<String>, Option<Vec<Action>>), Strin
             Ok((None, Some(steps)))
         }
         Value::Object(map) => {
-            let answer = match map.get("answer") {
-                Some(Value::String(s)) => Some(s.clone()),
-                Some(Value::Null) | None => None,
-                Some(_) => return Err("'answer' must be a string".into()),
-            };
-            let steps = match map.get("steps") {
-                Some(Value::Array(arr)) if arr.is_empty() => None,
-                Some(v) => Some(Action::parse_steps_value(v).map_err(|e| e.to_string())?),
-                None => None,
-            };
+            let mut answer: Option<String> = None;
+            let mut steps: Option<Vec<Action>> = None;
+            for (key, value) in map {
+                match key.as_str() {
+                    "answer" => match value {
+                        Value::String(s) => {
+                            if s.chars().count() > MAX_ANSWER_CHARS {
+                                return Err(format!(
+                                    "'answer' exceeds {MAX_ANSWER_CHARS} characters"
+                                ));
+                            }
+                            answer = Some(s.clone());
+                        }
+                        Value::Null => {}
+                        _ => return Err("'answer' must be a string".into()),
+                    },
+                    "steps" => match value {
+                        Value::Array(arr) if arr.is_empty() => {}
+                        _ => {
+                            steps =
+                                Some(Action::parse_steps_value(&value).map_err(|e| e.to_string())?);
+                        }
+                    },
+                    other => return Err(format!("unexpected field '{other}' in reply")),
+                }
+            }
             if answer.is_none() && steps.is_none() {
                 return Err("reply has neither answer nor steps".into());
             }
@@ -1024,18 +1119,33 @@ mod tests {
         fn clear(&mut self) {}
     }
 
-    #[derive(Default)]
     struct RecordingHost {
         copied: Vec<bool>,
         hidden: usize,
         restored: usize,
+        rects: Vec<NormRect>,
+        will_hide: bool,
         logs: Vec<String>,
     }
 
+    impl Default for RecordingHost {
+        fn default() -> Self {
+            Self {
+                copied: Vec::new(),
+                hidden: 0,
+                restored: 0,
+                rects: Vec::new(),
+                will_hide: true,
+                logs: Vec::new(),
+            }
+        }
+    }
+
     impl TurnHost for RecordingHost {
-        fn hide_if_overlapping(&mut self, _rect: &NormRect) -> bool {
+        fn hide_if_overlapping(&mut self, rect: &NormRect) -> bool {
             self.hidden += 1;
-            true
+            self.rects.push(*rect);
+            self.will_hide
         }
         fn restore_bar(&mut self) {
             self.restored += 1;
@@ -1267,6 +1377,15 @@ mod tests {
         assert_eq!(out.answer, "I clicked Save and the screen changed.");
         assert_eq!(host.hidden, 1);
         assert_eq!(host.restored, 1);
+        assert_eq!(
+            host.rects,
+            vec![NormRect {
+                x: 495.0,
+                y: 495.0,
+                w: 10.0,
+                h: 10.0
+            }]
+        );
         assert_eq!(
             driver.actions(),
             vec![RecordedAction::Click {
@@ -1629,6 +1748,337 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out.kind, OutcomeKind::Done);
+    }
+
+    #[test]
+    fn bar_overlap_hidden_and_restored_including_error_and_non_overlap() {
+        let model = ScriptModel::new(vec![
+            Ok(json!({"steps": [{"action": "move", "x": 1000, "y": 0}]}).to_string()),
+            Ok(json!({"answer": "moved"}).to_string()),
+        ]);
+        let driver = setup_driver();
+        let mut agent = agent_with(model, driver.clone());
+        let session = Session::new();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let out = agent
+            .submit(
+                "move the pointer on screen",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.kind, OutcomeKind::Done);
+        assert_eq!(host.hidden, 1);
+        assert_eq!(host.restored, 1);
+        assert_eq!(
+            host.rects,
+            vec![NormRect {
+                x: 990.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0
+            }]
+        );
+        assert_eq!(driver.actions(), vec![RecordedAction::Move(1000.0, 0.0)]);
+        assert_eq!(point_rect(1000.0, 1000.0).x, 990.0);
+        assert_eq!(point_rect(0.0, 0.0).y, 0.0);
+
+        // Action failure still restores a hidden bar.
+        let model = ScriptModel::new(vec![Ok(json!({
+            "steps": [{"action": "click", "x": 500, "y": 500}]
+        })
+        .to_string())]);
+        let driver = setup_driver();
+        driver.fail_input(Some("blocked"));
+        let mut agent = agent_with(model, driver);
+        let mut host = RecordingHost::default();
+        let err = agent
+            .submit(
+                "click the Save button",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap_err();
+        assert!(matches!(err, SkyError::Backend(_)));
+        assert_eq!(host.hidden, 1);
+        assert_eq!(host.restored, 1);
+
+        // No overlap -> no restore.
+        let model = ScriptModel::new(vec![
+            Ok(json!({"steps": [{"action": "move", "x": 100, "y": 100}]}).to_string()),
+            Ok(json!({"answer": "ok"}).to_string()),
+        ]);
+        let driver = setup_driver();
+        let mut agent = agent_with(model, driver);
+        let mut host = RecordingHost {
+            will_hide: false,
+            ..RecordingHost::default()
+        };
+        let out = agent
+            .submit(
+                "move the pointer on screen",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.kind, OutcomeKind::Done);
+        assert_eq!(host.hidden, 1);
+        assert_eq!(host.restored, 0);
+    }
+
+    #[test]
+    fn pointer_takeover_during_action_cancels_remaining_steps() {
+        let model = ScriptModel::new(vec![Ok(json!({
+            "steps": [
+                {"action": "click", "x": 500, "y": 500},
+                {"action": "scroll", "dy": 600}
+            ]
+        })
+        .to_string())]);
+        let driver = setup_driver();
+        driver.pointer_after_actions(Some((700.0, 500.0)));
+        let mut agent = Agent::new(model, driver.clone()).with_settings(AgentSettings {
+            pointer_mode: PointerMode::Sensitive,
+            watch_takeover: true,
+            ..AgentSettings::default()
+        });
+        let session = Session::new();
+        let before = session.current();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let out = agent
+            .submit(
+                "click the Save button",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.kind, OutcomeKind::Cancelled);
+        assert_eq!(session.current(), before + 1);
+        assert_eq!(
+            driver.actions(),
+            vec![RecordedAction::Click {
+                kind: ClickKind::Left,
+                at: Some((500, 500))
+            }]
+        );
+        assert_eq!(host.hidden, 1);
+        assert_eq!(host.restored, 1);
+    }
+
+    #[test]
+    fn pointer_takeover_around_fast_path_action_cancels_turn() {
+        let model = ScriptModel::new(vec![]);
+        let driver = setup_driver();
+        driver.pointer_after_actions(Some((100.0, 0.0)));
+        let mut agent = Agent::new(model, driver.clone()).with_settings(AgentSettings {
+            pointer_mode: PointerMode::Sensitive,
+            watch_takeover: true,
+            ..AgentSettings::default()
+        });
+        let session = Session::new();
+        let before = session.current();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let out = agent
+            .submit(
+                "scroll down",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.kind, OutcomeKind::Cancelled);
+        assert_eq!(session.current(), before + 1);
+        assert_eq!(driver.actions(), vec![RecordedAction::Scroll(600)]);
+    }
+
+    #[test]
+    fn pointer_takeover_during_wait_aborts_promptly() {
+        let model = ScriptModel::new(vec![Ok(json!({
+            "steps": [{"action": "wait", "seconds": 1}]
+        })
+        .to_string())]);
+        let driver = setup_driver();
+        driver.set_pointer(10.0, 10.0);
+        let mut agent = Agent::new(model, driver.clone()).with_settings(AgentSettings {
+            pointer_mode: PointerMode::Sensitive,
+            watch_takeover: true,
+            ..AgentSettings::default()
+        });
+        let session = Session::new();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let d2 = driver.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            d2.set_pointer(80.0, 10.0);
+        });
+        let out = agent
+            .submit(
+                "look at the screen and wait",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(out.kind, OutcomeKind::Cancelled);
+    }
+
+    #[test]
+    fn takeover_during_point_model_wait_cancels_without_marker() {
+        let model = ScriptModel::slow(vec![Ok("[100, 100]".into())]);
+        let driver = setup_driver();
+        driver.set_pointer(100.0, 100.0);
+        let mut agent = Agent::new(model.clone(), driver.clone()).with_settings(AgentSettings {
+            pointer_mode: PointerMode::Sensitive,
+            watch_takeover: true,
+            ..AgentSettings::default()
+        });
+        let session = Session::new();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let d2 = driver.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            d2.set_pointer(140.0, 100.0);
+        });
+        let out = agent
+            .submit(
+                "point to the Send button",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        handle.join().unwrap();
+        model.release();
+        assert_eq!(out.kind, OutcomeKind::Cancelled);
+        assert!(overlay.points.is_empty());
+        assert_eq!(driver.capture_count(), 1);
+    }
+
+    #[test]
+    fn agent_settings_mac_selects_platform_chords() {
+        for (mac, expected) in [(false, "alt+left"), (true, "primary+[")] {
+            let model = ScriptModel::new(vec![]);
+            let driver = setup_driver();
+            let mut agent = Agent::new(model, driver.clone()).with_settings(AgentSettings {
+                mac,
+                watch_takeover: false,
+                ..AgentSettings::default()
+            });
+            let session = Session::new();
+            let mut overlay = RecordingOverlay::new();
+            let mut host = RecordingHost::default();
+            let out = agent
+                .submit(
+                    "go back",
+                    &session,
+                    &mut AlwaysAllow,
+                    &mut overlay,
+                    &mut host,
+                )
+                .unwrap();
+            assert_eq!(out.kind, OutcomeKind::Done);
+            assert_eq!(
+                driver.actions(),
+                vec![RecordedAction::Press(expected.to_string())]
+            );
+        }
+    }
+
+    #[test]
+    fn reply_shapes_accept_answer_only_bare_array_and_reject_unknown_fields() {
+        let mut agent = agent_with(
+            ScriptModel::new(vec![Ok(json!({"answer": "hi"}).to_string())]),
+            setup_driver(),
+        );
+        let session = Session::new();
+        let mut overlay = RecordingOverlay::new();
+        let mut host = RecordingHost::default();
+        let out = agent
+            .submit(
+                "what is on screen?",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.answer, "hi");
+        assert!(out.actions.is_empty());
+
+        let model = ScriptModel::new(vec![
+            Ok("[{\"action\":\"label\",\"text\":\"hi\",\"x\":1,\"y\":2}]".into()),
+            Ok("{\"answer\":\"done\"}".into()),
+        ]);
+        let mut agent = agent_with(model.clone(), setup_driver());
+        let mut overlay = RecordingOverlay::new();
+        let out = agent
+            .submit(
+                "put a label on the screen",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.kind, OutcomeKind::Done);
+        assert_eq!(out.answer, "done");
+        assert_eq!(out.rounds, 2);
+        assert_eq!(out.actions.len(), 1);
+        assert_eq!(overlay.labels, vec![("hi".into(), 1.0, 2.0)]);
+
+        // Unknown reply fields are rejected (one correction retry, nothing
+        // executed) just like schema additionalProperties:false.
+        let model = ScriptModel::new(vec![
+            Ok(json!({"answer": "x", "approved": true}).to_string()),
+            Ok(json!({"answer": "ok"}).to_string()),
+        ]);
+        let mut agent = agent_with(model.clone(), setup_driver());
+        let out = agent
+            .submit(
+                "what is on screen?",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap();
+        assert_eq!(out.answer, "ok");
+        assert_eq!(model.calls(), 2);
+        assert!(model.requests()[1]
+            .1
+            .contains("unexpected field 'approved'"));
+
+        // Oversized answer is rejected after one correction retry.
+        let bad = json!({"answer": "x".repeat(MAX_ANSWER_CHARS + 1)}).to_string();
+        let model = ScriptModel::new(vec![Ok(bad.clone()), Ok(bad)]);
+        let mut agent = agent_with(model, setup_driver());
+        let err = agent
+            .submit(
+                "what is on screen?",
+                &session,
+                &mut AlwaysAllow,
+                &mut overlay,
+                &mut host,
+            )
+            .unwrap_err();
+        assert!(matches!(err, SkyError::Backend(_)));
     }
 
     #[test]

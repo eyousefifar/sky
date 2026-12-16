@@ -34,15 +34,28 @@ Pixels are never logged. `ClickKind = Left|Double|Right`.
 input_control, microphone, accessibility }` each `Granted|Denied|Unknown|NotRequired`.
 
 `detect()` returns the best available driver or `UnavailableDriver` with explicit reason;
-never silently pretend. Linux current implementation: X11/XWayland (`x11rb` RandR primary
-monitor, X11 capture, XTEST input, EWMH window info, xdotool typing, allowlisted launchers).
-COSMIC portal/AT-SPI and macOS native backends are targeted slices (see `ROADMAP.md`,
-`docs/open-questions.md`).
+never silently pretend. On Wayland when usable portals are detected, selection prefers
+`linux-portal` (`SKY_PLATFORM_BACKEND=portal|x11` override): capture via
+`org.freedesktop.portal.Screenshot`, input via `org.freedesktop.portal.RemoteDesktop`
+(session/consent/request-close lifecycle, pointer/button/scroll/chord/keysym mapping),
+X11/XWayland fallback for geometry/active-window/open-app where needed. X11/XWayland
+driver remains (`x11rb` RandR primary monitor, X11 capture, XTEST input, EWMH window info,
+xdotool typing, allowlisted launchers). PipeWire ScreenCast frame streaming is not
+implemented yet (only Screenshot capture + optional ScreenCast metadata); persistent
+restore tokens/live consent capture+input smoke remain open. macOS native backend is
+still a skeleton (`docs/open-questions.md` OQ-PLAT-3).
 
 ## R-PLAT-3 Control map & redaction
 
 `RawControl { id, role, name, x, y, width, height }` → `ControlSnapshot { app, window,
 controls }` → `ControlMap { app, window, controls: Vec<Control> }`.
+Linux AT-SPI tree reading is implemented via accessibility D-Bus (`zbus`; discovery
+`org.a11y.Bus.GetAddress`, bounded BFS max 400 nodes/depth 10/128 children/300 ms budget,
+allowlisted roles, bounds clamped/redacted via `ControlMap::from_snapshot`, graceful `None`
+on failure/timeout). Focused app/window fallback via AT-SPI active/focused state helps when
+X11 EWMH has no active window. Known limits: toolkits with accessibility disabled expose
+no tree; multi-monitor primary-geometry mismatch can filter controls.
+
 Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch (only
 these are kept). `from_snapshot` caps input at `MAX_SNAPSHOT_CONTROLS=128`, drops empty
 id/window, invalid/non-finite bounds, controls <3 px or outside display bounds; redacts
@@ -86,16 +99,17 @@ current app status in `STATE.md`). No secrets/pixels in probe/log output.
 | UI | GPUI Wayland/X11 (local sysroot workaround for missing dev libs) | GPUI X11 | GPUI Metal |
 | Overlay | GPUI transparent layer-shell/popup; click-through input region | transparent X11/focusable-off | borderless transparent, ignores mouse |
 | Hotkey | user compositor shortcut → `sky --toggle` (no GlobalShortcuts portal on COSMIC); in-app PTT | global-hotkey/X11 target + IPC | global hotkey + IPC target |
-| Capture | X11/XWayland working; portal ScreenCast target | X11 working | ScreenCaptureKit target |
-| Input | XTest/xdotool working; portal RemoteDesktop target | XTest/xdotool | CGEvent target |
-| Control map | currently `None`; AT-SPI target | AT-SPI target | AXUIElement target |
-| Audio | cpal (PipeWire/Pulse/ALSA) | same | CoreAudio |
+| Capture | `linux-portal` Screenshot portal + X11/XWayland fallback; live consent smoke pending; PipeWire ScreenCast frames target | X11 working | ScreenCaptureKit target |
+| Input | `linux-portal` RemoteDesktop portal + X11/XWayland fallback (both implemented; live consent/injection smoke pending) | XTest/xdotool | CGEvent target |
+| Control map | AT-SPI tree reader active via zbus; toolkit/multi-monitor limits | AT-SPI active | AXUIElement target |
+| Active window | X11 EWMH with AT-SPI focused-window fallback | X11 EWMH | NSWorkspace/CGWindowList target |
+| Audio | cpal (PipeWire/Pulse/ALSA); app wiring pending S3 | same | CoreAudio |
 
 Permissions are reported honestly; never return a fabricated success frame/action.
 
 ## R-PLAT-7 Probe contract
 
 `sky --probe` / `sky-probe` JSON reports session type, desktop, `WAYLAND_DISPLAY`,
-`DISPLAY`, detected driver, display geometry, input/portal availability, AT-SPI bus state,
-tools found, permissions, and notes. Output is safe to commit/log (no pixels, typed text,
-credentials).
+`DISPLAY`, detected driver, display geometry, input/portal availability,
+`portal_backend_available`, `atspi_tree_reader`, tools found, permissions, and notes.
+Output is safe to commit/log (no pixels, typed text, credentials).

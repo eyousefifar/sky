@@ -1,5 +1,6 @@
 //! `sky-platform` — display geometry, platform traits, safety controls and
-//! concrete Linux (X11/XWayland) / macOS backends plus deterministic fakes.
+//! concrete Linux (X11/XWayland + COSMIC/Wayland portals + AT-SPI) / macOS
+//! backends plus deterministic fakes.
 
 pub mod controls;
 pub mod fake;
@@ -9,7 +10,13 @@ pub mod takeover;
 pub mod traits;
 
 #[cfg(target_os = "linux")]
+pub mod atspi;
+
+#[cfg(target_os = "linux")]
 pub mod linux;
+
+#[cfg(target_os = "linux")]
+pub mod portal;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -27,15 +34,44 @@ pub use traits::*;
 use sky_core::SkyError;
 
 /// Detect and construct the best available platform driver for this session.
+///
+/// On Linux Wayland/COSMIC sessions the XDG portal backend (`linux-portal`) is
+/// selected only when Screenshot + RemoteDesktop portals are reachable; it
+/// falls back to the X11/XWayland driver (`linux-x11`) otherwise. Set
+/// `SKY_PLATFORM_BACKEND=x11` or `portal` to override selection.
 pub fn detect() -> std::sync::Arc<dyn PlatformDriver> {
     #[cfg(target_os = "linux")]
     {
+        let choice = std::env::var("SKY_PLATFORM_BACKEND")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let mut reasons = Vec::new();
+        if choice == "portal" {
+            return match portal::CosmicPortalDriver::detect() {
+                Ok(driver) => std::sync::Arc::new(driver),
+                Err(err) => std::sync::Arc::new(UnavailableDriver {
+                    reason: err.to_string(),
+                }),
+            };
+        }
+        if choice != "x11" {
+            let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+            let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+            if portal::is_wayland_session(&session_type, wayland.as_deref()) {
+                match portal::CosmicPortalDriver::detect() {
+                    Ok(driver) => return std::sync::Arc::new(driver),
+                    Err(err) => reasons.push(format!("portal: {err}")),
+                }
+            }
+        }
         match linux::LinuxDriver::detect() {
             Ok(driver) => return std::sync::Arc::new(driver),
             Err(err) => {
+                reasons.push(format!("x11: {err}"));
                 return std::sync::Arc::new(UnavailableDriver {
-                    reason: err.to_string(),
-                })
+                    reason: reasons.join("; "),
+                });
             }
         }
     }

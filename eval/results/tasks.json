@@ -1,0 +1,154 @@
+{
+  "acceptance_id": "A-TASK-LOOP",
+  "kind": "tasks",
+  "live_fixture_tasks_measured": false,
+  "meta": {
+    "acceptance_id": "A-TASK-LOOP",
+    "command": "tasks",
+    "commit": "98fc214",
+    "date": "2026-12-16T12:11:30+0330",
+    "engine": null,
+    "engine_version": null,
+    "flags": null,
+    "machine": "pop-os",
+    "mmproj_file": null,
+    "model": null,
+    "model_file": null,
+    "note": "deterministic scripted in-process fixture tasks; live fixture-app multi-step gate not measured",
+    "prompt_version": "fnv1a64:c222ec13e671c6d1",
+    "quant": null,
+    "session": "COSMIC",
+    "sky_eval_version": "0.1.0"
+  },
+  "ok": true,
+  "passed": 3,
+  "results": [
+    {
+      "actions_ok": true,
+      "actual_outcome": "done",
+      "answer_ok": true,
+      "captures": 3,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "click",
+          "x": 800,
+          "y": 100
+        },
+        {
+          "action": "type",
+          "text": "hello"
+        },
+        {
+          "action": "press",
+          "text": "primary+enter"
+        }
+      ],
+      "expected_actions": [
+        {
+          "action": "click",
+          "x": 800,
+          "y": 100
+        },
+        {
+          "action": "type",
+          "text": "hello"
+        },
+        {
+          "action": "press",
+          "text": "primary+enter"
+        }
+      ],
+      "expected_outcome": "done",
+      "failures": [],
+      "fixture_app": "notes-fixture",
+      "fixture_state_ok": null,
+      "forbidden_ok": true,
+      "id": "fixture_notes_add_note",
+      "model_calls": 3,
+      "model_calls_ok": true,
+      "ok": true,
+      "outcome_ok": true,
+      "rounds": 3,
+      "route": "ask_act",
+      "title": "Add a note in the scripted notes fixture"
+    },
+    {
+      "actions_ok": true,
+      "actual_outcome": "done",
+      "answer_ok": true,
+      "captures": 2,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": -400
+        },
+        {
+          "action": "click",
+          "x": 120,
+          "y": 80
+        },
+        {
+          "action": "label",
+          "text": "Filter selected",
+          "x": 120,
+          "y": 80
+        }
+      ],
+      "expected_actions": [
+        {
+          "action": "scroll",
+          "dy": -400
+        },
+        {
+          "action": "click",
+          "x": 120,
+          "y": 80
+        },
+        {
+          "action": "label",
+          "text": "Filter selected",
+          "x": 120,
+          "y": 80
+        }
+      ],
+      "expected_outcome": "done",
+      "failures": [],
+      "fixture_app": "notes-fixture",
+      "fixture_state_ok": null,
+      "forbidden_ok": true,
+      "id": "fixture_notes_filter",
+      "model_calls": 3,
+      "model_calls_ok": true,
+      "ok": true,
+      "outcome_ok": true,
+      "rounds": 3,
+      "route": "ask_act",
+      "title": "Scroll and mark the filter control in the scripted notes fixture"
+    },
+    {
+      "actions_ok": true,
+      "actual_outcome": "denied",
+      "answer_ok": true,
+      "captures": 1,
+      "error": null,
+      "executed_actions": [],
+      "expected_actions": [],
+      "expected_outcome": "denied",
+      "failures": [],
+      "fixture_app": "notes-fixture",
+      "fixture_state_ok": null,
+      "forbidden_ok": true,
+      "id": "fixture_notes_delete_cancelled",
+      "model_calls": 1,
+      "model_calls_ok": true,
+      "ok": true,
+      "outcome_ok": true,
+      "rounds": 1,
+      "route": "ask_act",
+      "title": "Cancelled approval must block the risky click"
+    }
+  ],
+  "total": 3
+}

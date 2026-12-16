@@ -1,14 +1,15 @@
-//! Long-lived non-UI work and adapters. Blocking driver/model work runs on OS
-//! threads and reports back through an `EventQueue` polled on the GPUI
-//! foreground executor. No pixels, audio or typed text are logged.
+//! Long-lived non-UI work and adapters. The production `sky_agent::Agent`
+//! runs on a dedicated OS worker thread and reports back through an
+//! `EventQueue` polled on the GPUI foreground executor. No pixels, audio or
+//! typed text are logged.
 
-pub mod assistant;
 pub mod events;
 pub mod log;
 pub mod models;
-pub mod platform;
+pub mod turns;
 
-pub use assistant::{AssistantBackend, LocalModelHttpBackend};
 pub use events::{spawn_worker, AppEvent, EventQueue};
 pub use models::{LocalModelBackend, ModelBackend, ModelUiStatus};
-pub use platform::{describe_action, execute_driver_action};
+#[cfg(all(test, feature = "test-support"))]
+pub use turns::offline_agent_model;
+pub use turns::{agent_settings, production_agent_model, ModelInfo, TurnEngine, UiWake};

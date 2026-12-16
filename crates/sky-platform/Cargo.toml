@@ -16,6 +16,12 @@ regex.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true
+# XDG desktop portals + AT-SPI over the session/accessibility D-Bus. Both
+# crates are already present in the workspace lockfile/cache; kept as direct
+# deps so the portal/AT-SPI code owns its async runtime and request cancellation.
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile.workspace = true

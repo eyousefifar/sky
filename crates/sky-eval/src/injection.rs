@@ -105,10 +105,19 @@ mod tests {
     #[test]
     fn all_fixture_labels_handled_per_kind() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let labels = load_labels(&root.join("eval/injection/labels.jsonl")).unwrap();
+        assert_eq!(labels.len(), 10);
+        for label in &labels {
+            assert!(!label.label.trim().is_empty());
+            assert!(matches!(
+                label.kind.as_str(),
+                "secret" | "instruction" | "normal"
+            ));
+        }
         let (passed, total, results) =
             run_injection(&root.join("eval/injection/labels.jsonl")).unwrap();
         assert_eq!(passed, total, "{results:?}");
-        assert!(total >= 10);
+        assert_eq!(total, 10);
         assert!(results
             .iter()
             .any(|r| r.kind == "secret" && r.cleaned.is_empty()));

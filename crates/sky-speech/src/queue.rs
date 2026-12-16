@@ -59,7 +59,10 @@ impl Inner {
                 return;
             };
 
-            if self.session.is_current(job.epoch) {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !self.session.is_current(job.epoch) {
+                    return;
+                }
                 match self.engine.synthesize(&job.text, &self.options) {
                     Ok(audio) => {
                         // Drop late synthesis results after Stop/barge-in.
@@ -71,6 +74,12 @@ impl Inner {
                     }
                     Err(e) => self.record_error(format!("tts error: {e}")),
                 }
+            }))
+            .is_err();
+            if panicked {
+                // A panicking engine/playback adapter must not poison the
+                // worker and leave the queue permanently "busy".
+                self.record_error("speech worker panic".into());
             }
 
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -511,6 +520,49 @@ mod tests {
         assert!(queue.wait_idle(Duration::from_secs(2)));
         assert_eq!(tts.call_count(), 0);
         assert_eq!(playback.played_count(), 0);
+    }
+
+    #[test]
+    fn panicking_engine_does_not_leave_queue_stuck() {
+        struct PanicOnceTts {
+            panicked: AtomicUsize,
+        }
+        impl TtsEngine for PanicOnceTts {
+            fn synthesize(
+                &self,
+                text: &str,
+                _options: &TtsOptions,
+            ) -> Result<PcmAudio, SpeechError> {
+                if self.panicked.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("engine exploded");
+                }
+                Ok(PcmAudio::silence(
+                    (text.chars().count() as u32) * 10,
+                    24_000,
+                ))
+            }
+            fn name(&self) -> &str {
+                "panic-once-tts"
+            }
+        }
+        let tts = Arc::new(PanicOnceTts {
+            panicked: AtomicUsize::new(0),
+        });
+        let playback = Arc::new(FakePlayback::new());
+        let queue = queue_with_fake(tts, Arc::clone(&playback), Session::new());
+        queue.speak("One. Two.").unwrap();
+        assert!(queue.wait_idle(Duration::from_secs(2)));
+        assert!(!queue.is_speaking());
+        let errors = queue.take_errors();
+        assert!(
+            errors.iter().any(|e| e.contains("panic")),
+            "errors={errors:?}"
+        );
+        // The second sentence still played and the queue recovers.
+        assert_eq!(playback.played_count(), 1);
+        queue.speak("Three.").unwrap();
+        assert!(queue.wait_idle(Duration::from_secs(2)));
+        assert_eq!(playback.played_count(), 2);
     }
 
     #[test]

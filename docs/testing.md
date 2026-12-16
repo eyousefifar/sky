@@ -33,6 +33,7 @@ cargo run -q -p sky-eval -- commands
 cargo run -q -p sky-eval -- injection
 cargo run -q -p sky-eval -- voice
 cargo run -q -p sky-eval -- label --iterations 20
+cargo run -q -p sky-eval -- tasks
 cargo run -q -p sky-eval -- pointing --server-url http://127.0.0.1:PORT/v1 --model lfm3-vl-2b
 ```
 
@@ -84,10 +85,16 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
 - `eval/speech_manifest.jsonl` + `eval/speech/*.wav`: 10 EN + 10 FA 16 kHz mono synthetic
   clips with transcript/command/language; consumed by `sky-eval voice` (FakeAsr reference
   transcript + simulated latency; validates pipeline structure only).
-- `eval/tasks/` — multi-step fixture tasks (to be completed in roadmap; A-TASK-LOOP).
-- `eval/results/`: pretty JSON outputs from evals; must include metadata (date, machine,
-  session, crate version; model runs also model/file/quant/flags/engine version/prompt
-  version/commit). Empty machine metadata is a defect to fix.
+- `eval/tasks/` — scripted multi-step task fixtures (`cases.jsonl` schema in
+  `eval/tasks/README.md`); `sky-eval tasks` currently runs deterministic scripted
+  AgentModel cases (`live_fixture_tasks_measured=false`) and is the scaffold for the live
+  controlled-fixture tasks (`A-TASK-LOOP`). Live fixture-app runs still need recording.
+- `eval/results/`: pretty JSON outputs from evals. Standard `meta` fields include date,
+  non-empty machine/session, crate version, commit, and prompt fingerprint; model/engine
+  runs also record model/file/quant/flags/engine version where applicable. Pointing output
+  includes `gate`/`target` checks (both hits and p50); label output explicitly marks
+  `measures_gpui_paint=false`; voice output marks `asr_is_fake=true` and
+  `measures_live_asr=false`.
 
 ## Benchmark method & recording
 

@@ -7,7 +7,7 @@
 use serde_json::Value;
 use sky_core::Language;
 
-pub const MAX_ANSWER_CHARS: usize = 2000;
+pub use sky_core::MAX_ANSWER_CHARS;
 pub const POINT_MAX_TOKENS: u32 = 80;
 pub const ACTION_MAX_TOKENS: u32 = 700;
 pub const CHAT_MAX_TOKENS: u32 = 500;
@@ -90,11 +90,12 @@ without evidence from the next screen observation.\n",
         TurnKind::AskAct => {
             s.push_str(
                 "Respond with a JSON object only, matching the provided schema: \
-{\"answer\": string, \"steps\": [actions]}. \
+{\"answer\"?: string, \"steps\"?: [actions]} with at least one of answer or steps \
+(or a bare array of actions when no answer is needed). \
 Allowed actions: open, move, click, double_click, right_click, scroll, press, type, label, box, \
 line, copy_region, record, wait. Use `label`/`box`/`line` to show the user a mark; use `answer` \
-for a short explanation. If you only need to answer, return one safe observation step such as \
-{\"action\":\"wait\",\"seconds\":0} or a label plus answer. Keep steps minimal and ordered.\n",
+for a short explanation (max 2000 characters). If you only need to answer, return \
+{\"answer\": \"...\"} with no steps. Otherwise keep steps minimal and ordered (1-8 actions).\n",
             );
             s.push_str(
                 "Typing text, clicks, key chords, copy_region, record, and open are risky: the local \
@@ -224,6 +225,8 @@ mod tests {
             assert!(lower.contains(needle), "missing {needle:?}");
         }
         assert!(a.contains("Reply in the user's language"));
+        assert!(a.contains("{\"answer\": \"...\"}"));
+        assert!(a.contains("at least one of answer or steps"));
         assert!(system_prompt(TurnKind::Chat, Language::Fa).contains("فارسی"));
         assert!(system_prompt(TurnKind::Point, Language::En).contains("[x, y]"));
     }

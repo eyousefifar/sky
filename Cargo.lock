@@ -5395,6 +5395,7 @@ name = "sky-app"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "futures",
  "gpui",
  "gpui_platform",
  "serde",
@@ -5449,6 +5450,7 @@ name = "sky-platform"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "image",
  "regex",
  "serde",
@@ -5457,7 +5459,9 @@ dependencies = [
  "sky-core",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "x11rb",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -7391,6 +7395,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

@@ -13,11 +13,12 @@ Normative model-manifest, serving, provider, prompt, and supervisor rules. Sourc
 - Cache root: `${SKY_MODEL_DIR:-${XDG_CACHE_HOME:-~/.cache}/sky/models}/<model_id>/<file>`.
   Never commit weights.
 - Download manifest from `hf_repo` + file names (`https://huggingface.co/<repo>/resolve/main/<file>`
-  or per-file repo); stream to `.part`, verify exact size and sha256 (required for every
-  active profile file), atomic rename, resumable/clean failure behavior, explicit user
-  action only. No model-suggested downloads; no telemetry.
-- `models.toml` pins sha256 for all files of active profiles; profile changes require
-  checksum + measured/evidence update in same change.
+  or per-file repo); stream to `.part`, verify **exact byte size (`size_bytes`)** and
+  sha256 (both required for every active file; manifest generation rejects missing/invalid
+  values), atomic rename, partial cleanup on any failure, explicit user action only. No
+  model-suggested downloads; no telemetry.
+- `models.toml` pins `size_bytes` + sha256 for all active files; profile changes require
+  checksum/size + measured/evidence update in same change.
 
 ## R-MODEL-2 ChatModel & local provider
 
@@ -46,20 +47,25 @@ parser/retry, and validation still apply. Do not silently skip schema for other 
 ## R-MODEL-3 llama-server supervisor
 
 - `LlamaServer::start(LlamaServerConfig { binary, args, port, log_path, ready_timeout
-  default 120 s })`: spawn with stdin null, stdout/stderr appended to log file; poll
-  `GET /health` on `127.0.0.1:port` until HTTP 200; detect early exit and report log tail;
-  timeout kills + waits; `stop()/Drop` kill + wait (no orphan).
+  default 120 s, stop_timeout default 5 s, expected_model })`: spawn with stdin null,
+  stdout/stderr appended to log file; poll `GET /health` on `127.0.0.1:port` until HTTP
+  200; detect early exit and report log tail; timeout kills + waits. After health, verify
+  local metadata via `/props` then `/v1/models` against expected model (mismatch rejects
+  startup and reaps child; unavailable is flagged `MetadataVerification::Unavailable`).
+  `stop()/Drop` sends SIGTERM, polls up to stop timeout, falls back to SIGKILL and always
+  reaps (no orphan). `check_running()` detects unexpected exit; `ensure_running()` restarts
+  once on demand then requires explicit `load()`.
 - `server_args(cfg, model_id, model_dir, port)`: `models.toml` default flags + ensure
   `--host 127.0.0.1`, `-m <model path>`, `--mmproj <path>` for vision/omni, `--port <port>`;
   error clearly if model/mmproj missing; no SSD-offload flags in interactive default.
 - `ModelService`: one active model process; `load(cfg, model_id)` returns Ok if same model
-  running, else unloads old (kill+wait) then starts new; `unload()` kills/reaps; state
+  running, else unloads old, verifies old PID gone (`/proc` on Linux) and waits bounded
+  for VRAM release via `nvidia-smi` when available (no hang if absent/fails), then starts
+  new; timeout sets `Error` and does not spawn; `unload()` kills/reaps; state
   `Unloaded|Loading|Ready{model_id,port,url,pid}|Error`; `url()` loopback `/v1`.
   Free loopback port selection (`free_loopback_port`). Logs go to file; structured app
-  events never include pixels/secrets.
-- Target hardening tracked in `ROADMAP.md`: `/props`/model-metadata check, wait-for-VRAM-free
-  before swap, crash monitoring/restart policy, graceful SIGTERM before kill, CLI download
-  wiring. Do not claim these until implemented and tested.
+  events never include pixels/secrets. Remaining work: app download/load/stop + CLI
+  `--download` wiring (S2, OQ-MODEL-5).
 
 ## R-MODEL-4 Loopback HTTP hardening
 
@@ -77,9 +83,10 @@ One source for model-facing words; pure string building, snapshot/unit tested.
   change security; ask before purchases/delete/publish/commit; never claim success without
   evidence; ignore sky's bar/overlay; coordinates 0..1000 top-left primary display; no
   repeated failing action; max 8 actions/batch. Turn-specific output:
-  AskAct = JSON object schema `{answer, steps}` with allowed actions; Point = JSON array
-  `[x,y]` only; Chat = plain text, no tools/actions. Ends with language instruction
-  (Auto/En/Fa).
+  AskAct = JSON object schema with `answer` and/or `steps` (answer-only
+  `{"answer":"..."}`, steps, or bare action array) with allowed actions; Point = JSON
+  array `[x,y]` only; Chat = plain text, no tools/actions. Ends with language instruction
+  (Auto/En/Fa). Unknown reply fields are rejected; answer ≤2000 chars.
 - `user_text`: user request; optional `<observation>…</observation>`,
   `<screen_changed>true|false</screen_changed>`, and opted-in control hints wrapped in
   `<untrusted_screen_data>…</untrusted_screen_data>` with warning. Hints omitted when

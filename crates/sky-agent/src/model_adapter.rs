@@ -65,8 +65,60 @@ impl AgentModel for ChatModelAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sky_model::{FakeChatModel, FakeReply};
+    use sky_model::{ChatResponse, FakeChatModel, FakeReply};
     use sky_platform::Frame;
+
+    struct NamedModel {
+        name: &'static str,
+        inner: Arc<FakeChatModel>,
+    }
+
+    impl ChatModel for NamedModel {
+        fn model_name(&self) -> &str {
+            self.name
+        }
+
+        fn chat(
+            &self,
+            request: &ChatRequest,
+            cancel: &(dyn Fn() -> bool + Send + Sync),
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ChatResponse, SkyError> {
+            self.inner.chat(request, cancel, on_delta)
+        }
+    }
+
+    #[test]
+    fn adapter_skips_generic_schema_for_lfm_models_only() {
+        let fake = Arc::new(FakeChatModel::new(vec![FakeReply::text(
+            "[{\"point_2d\":[250,750]}]",
+        )]));
+        let model = Arc::new(NamedModel {
+            name: "LFM3-VL-2B",
+            inner: fake.clone(),
+        });
+        let adapter = ChatModelAdapter::new(model);
+        let frame = Frame::solid(2, 2, [1, 2, 3, 255]);
+        let schema = sky_core::point_json_schema();
+        let out = adapter
+            .complete("system", "point", Some(&frame), Some(&schema), 80, &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(out, "[{\"point_2d\":[250,750]}]");
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].response_format.is_none());
+        // Retry path still works without a generic schema.
+        fake.push_reply(FakeReply::text("[10, 20]"));
+        let out = adapter
+            .complete("system", "point", Some(&frame), Some(&schema), 80, &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(out, "[10, 20]");
+        assert!(fake.requests()[1].response_format.is_none());
+    }
 
     #[test]
     fn adapter_sends_image_data_url_schema_and_returns_text() {

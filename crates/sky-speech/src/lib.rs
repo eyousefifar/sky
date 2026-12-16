@@ -10,6 +10,7 @@ mod process;
 
 pub mod asr;
 pub mod audio;
+pub mod config;
 pub mod endpointer;
 pub mod error;
 pub mod http;
@@ -29,6 +30,12 @@ pub use asr::{
 };
 pub use audio::{
     resample_linear, AudioCapture, CpalCapture, CpalPlayback, FakeCapture, FakePlayback, Playback,
+};
+pub use config::{
+    AsrEngineConfig, SpeechEngines, SpeechEnginesConfig, TtsEngineConfig, DEFAULT_HTTP_TIMEOUT_MS,
+    DEFAULT_WHISPER_TIMEOUT_MS, ENV_ASR_ENGINE, ENV_ASR_MODEL, ENV_ASR_TIMEOUT_MS, ENV_ASR_URL,
+    ENV_TTS_EN_PREFIX, ENV_TTS_FA_PREFIX, ENV_WHISPER_ARGS, ENV_WHISPER_MODEL, ENV_WHISPER_PROGRAM,
+    ENV_WHISPER_TIMEOUT_MS,
 };
 pub use endpointer::{
     EndpointEvent, Endpointer, EndpointerConfig, EnergyVad, UtteranceEnd, Vad,

@@ -8,4 +8,4 @@ pub mod settings_state;
 
 pub use bar::{BarPhase, BarState, EscAction, History};
 pub use overlay::OverlayState;
-pub use review::{ReviewFocus, ReviewOutcome, ReviewState};
+pub use review::{ReviewFocus, ReviewState};

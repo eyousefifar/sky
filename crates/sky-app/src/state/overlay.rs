@@ -302,12 +302,37 @@ impl OverlayState {
     }
 }
 
-/// Estimated pill size in logical pixels for a label (CJK/Farsi glyphs can be
-/// wider; render-time clamp uses measured text bounds when available).
+/// Widest a single label pill grows before wrapping (logical pixels).
+pub const LABEL_MAX_WIDTH: f32 = 420.0;
+/// Maximum wrapped lines shown in one label pill before clamping.
+pub const LABEL_MAX_LINES: usize = 4;
+const LABEL_CHAR_WIDTH: f32 = 8.5;
+const LABEL_PAD_X: f32 = 20.0;
+const LABEL_LINE_HEIGHT: f32 = 18.0;
+const LABEL_PAD_Y: f32 = 12.0;
+
+/// How many wrapped lines `text` needs in a pill of `pill_width` pixels
+/// (bounded to `LABEL_MAX_LINES`).
+pub fn wrapped_label_lines(text: &str, pill_width: f32) -> usize {
+    let usable = (pill_width - LABEL_PAD_X).max(8.0);
+    let per_line = (usable / LABEL_CHAR_WIDTH).floor().max(1.0) as usize;
+    let chars = text.chars().count().max(1);
+    chars.div_ceil(per_line).clamp(1, LABEL_MAX_LINES)
+}
+
+/// Pill height needed for `text` at `pill_width` (grows up to 4 lines).
+pub fn label_pill_height(text: &str, pill_width: f32) -> f32 {
+    LABEL_PAD_Y + wrapped_label_lines(text, pill_width) as f32 * LABEL_LINE_HEIGHT
+}
+
+/// Estimated pill size in logical pixels for a label. Farsi/Latin glyphs are
+/// approximated with the same average advance; long labels wrap instead of
+/// running off screen or clipping on one line.
 pub fn estimated_label_size(text: &str) -> (f32, f32) {
     let chars = text.chars().count() as f32;
-    let width = (chars * 8.5 + 24.0).clamp(36.0, 520.0);
-    (width, 30.0)
+    let width = (chars * LABEL_CHAR_WIDTH + 24.0).clamp(36.0, LABEL_MAX_WIDTH);
+    let height = label_pill_height(text, width);
+    (width, height)
 }
 
 /// Clamp a label pill next to its anchor point so it stays inside the display.
@@ -321,8 +346,9 @@ pub fn clamp_label_pill(
 ) -> (f32, f32, f32, f32, f32, f32) {
     let vw = viewport_w.max(1.0);
     let vh = viewport_h.max(1.0);
-    let (mut pw, mut ph) = estimated_label_size(text);
+    let (mut pw, _) = estimated_label_size(text);
     pw = pw.min((vw - 8.0).max(24.0));
+    let mut ph = label_pill_height(text, pw);
     ph = ph.min((vh - 8.0).max(16.0));
     let ax = (nx.clamp(0.0, 1000.0) / 1000.0 * vw).clamp(2.0, vw - 2.0);
     let ay = (ny.clamp(0.0, 1000.0) / 1000.0 * vh).clamp(2.0, vh - 2.0);
@@ -452,6 +478,29 @@ mod tests {
         o.clear();
         assert!(o.marks().is_empty());
         assert!(o.expires_at().is_none());
+    }
+
+    #[test]
+    fn long_labels_wrap_and_grow_vertically() {
+        let (w, h) = estimated_label_size("Hello");
+        assert_eq!(h, 30.0);
+        assert!((36.0..=LABEL_MAX_WIDTH).contains(&w));
+        let long = "یک برچسب بسیار طولانی برای آزمایش شکستن خط و ماندن داخل صفحه";
+        let (w2, h2) = estimated_label_size(long);
+        assert!(w2 <= LABEL_MAX_WIDTH);
+        assert!(h2 > 30.0, "wrapped label should be taller: {h2}");
+        assert!(h2 <= LABEL_PAD_Y + LABEL_MAX_LINES as f32 * LABEL_LINE_HEIGHT);
+        assert_eq!(wrapped_label_lines("abc", 420.0), 1);
+        assert!(wrapped_label_lines(long, 120.0) >= 2);
+        // RTL/Persian text still clamps inside a narrow viewport.
+        let (ax, ay, px, py, pw, ph) = clamp_label_pill(long, 1000.0, 1000.0, 320.0, 200.0);
+        assert!(ax <= 320.0 && ay <= 200.0);
+        assert!(px >= 4.0 && px + pw <= 320.0 - 4.0 + 0.1);
+        assert!(py >= 4.0 && py + ph <= 200.0 - 4.0 + 0.1);
+        // Top-right corner with RTL label stays on screen too.
+        let (_, _, px, py, pw, ph) = clamp_label_pill("سلام دنیا", 1000.0, 0.0, 400.0, 300.0);
+        assert!(px >= 4.0 && px + pw <= 396.1);
+        assert!(py >= 4.0 && py + ph <= 296.1);
     }
 
     #[test]

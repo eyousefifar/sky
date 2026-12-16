@@ -88,9 +88,13 @@ impl FixtureApp {
             .arg(&state_path)
             .arg("--title")
             .arg(title)
-            // Force the GTK window onto X11/XWayland so XTest/xdotool and the
-            // Linux X11 driver can see and control it deterministically.
+            // Force the GTK window onto X11/XWayland so the Linux X11 driver
+            // can see it deterministically. COSMIC XWayland does not deliver
+            // XTest fake input; the guarded driver sends window-targeted
+            // XSendEvent events, which GTK3 only consumes when core device
+            // events are enabled (default XI2 ignores those synthetic events).
             .env("GDK_BACKEND", "x11")
+            .env("GDK_CORE_DEVICE_EVENTS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -105,6 +109,10 @@ impl FixtureApp {
 
     pub fn read_state(&self) -> Result<Value, SkyError> {
         read_state_file(&self.state_path)
+    }
+
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
     }
 
     pub fn wait_ready(&mut self, timeout: Duration) -> Result<Value, SkyError> {
@@ -171,7 +179,10 @@ impl FixtureApp {
         }
     }
 
-    /// Raise/focus the fixture window via xdotool and verify it is active.
+    /// Raise the fixture window via xdotool and verify the exact titled window
+    /// is mapped. Avoids `XSetInputFocus`/`windowfocus`: on COSMIC XWayland
+    /// GTK's focus-in handling can drop the entry's internal widget focus, and
+    /// the guard already targets the exact fixture window id for all input.
     pub fn activate(&self) -> Result<(), SkyError> {
         let mut last_note = String::new();
         for _ in 0..60 {
@@ -180,30 +191,39 @@ impl FixtureApp {
                 .output();
             if let Ok(out) = search {
                 if out.status.success() {
-                    if let Some(id) = String::from_utf8_lossy(&out.stdout)
+                    let mut matched = None;
+                    for id in String::from_utf8_lossy(&out.stdout)
                         .lines()
                         .map(str::trim)
-                        .find(|line| !line.is_empty())
+                        .filter(|line| !line.is_empty())
                     {
-                        let _ = Command::new("xdotool").args(["windowraise", id]).status();
-                        let _ = Command::new("xdotool")
-                            .args(["windowactivate", "--sync", id])
-                            .status();
-                        let _ = Command::new("xdotool")
-                            .args(["windowfocus", "--sync", id])
-                            .status();
-                        if let Ok(active) = Command::new("xdotool")
-                            .args(["getactivewindow", "getwindowname"])
-                            .output()
-                        {
-                            let title = String::from_utf8_lossy(&active.stdout).trim().to_string();
-                            if title == self.title {
-                                return Ok(());
+                        let name = Command::new("xdotool")
+                            .args(["getwindowname", id])
+                            .stderr(Stdio::null())
+                            .output();
+                        if let Ok(name) = name {
+                            if name.status.success()
+                                && String::from_utf8_lossy(&name.stdout).trim() == self.title.trim()
+                            {
+                                matched = Some(id.to_string());
+                                break;
                             }
-                            last_note = format!("active title was '{title}'");
                         }
+                    }
+                    if let Some(id) = matched {
+                        let _ = Command::new("xdotool")
+                            .args(["windowraise", &id])
+                            .stderr(Stdio::null())
+                            .status();
+                        // Best-effort compositor activation; never wait for EWMH
+                        // active-window properties (COSMIC leaves them 0).
+                        let _ = Command::new("xdotool")
+                            .args(["windowactivate", &id])
+                            .stderr(Stdio::null())
+                            .status();
+                        return Ok(());
                     } else {
-                        last_note = "window not mapped yet".into();
+                        last_note = "exact fixture title not mapped yet".into();
                     }
                 } else {
                     last_note = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -254,13 +274,77 @@ impl Drop for FixtureApp {
 }
 
 #[cfg(target_os = "linux")]
+fn xdotool_chord(chord: &str) -> Result<String, SkyError> {
+    sky_core::action::validate_chord(chord)
+        .map_err(|e| SkyError::Backend(format!("invalid chord: {e}")))?;
+    let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
+    let (key, mods) = parts
+        .split_last()
+        .ok_or_else(|| SkyError::Backend("invalid chord: empty".into()))?;
+    let mut out: Vec<String> = Vec::with_capacity(mods.len() + 1);
+    for m in mods {
+        let lower = m.to_ascii_lowercase();
+        let mapped = match lower.as_str() {
+            "ctrl" | "primary" => "ctrl",
+            "shift" => "shift",
+            "alt" => "alt",
+            "meta" => "super",
+            other => return Err(SkyError::Backend(format!("unknown modifier: {other}"))),
+        };
+        out.push(mapped.to_string());
+    }
+    let lower = key.to_ascii_lowercase();
+    let mapped = match lower.as_str() {
+        "space" => "space".to_string(),
+        "enter" => "Return".into(),
+        "tab" => "Tab".into(),
+        "escape" => "Escape".into(),
+        "backspace" => "BackSpace".into(),
+        "delete" => "Delete".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "left" => "Left".into(),
+        "right" => "Right".into(),
+        "up" => "Up".into(),
+        "down" => "Down".into(),
+        "pageup" => "Prior".into(),
+        "pagedown" => "Next".into(),
+        "," => "comma".into(),
+        "." => "period".into(),
+        "/" => "slash".into(),
+        "=" => "equal".into(),
+        "[" => "bracketleft".into(),
+        "]" => "bracketright".into(),
+        "-" => "minus".into(),
+        other => {
+            if let Some(num) = other.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+                if (1..=12).contains(&num) {
+                    format!("F{num}")
+                } else {
+                    return Err(SkyError::Backend(format!("invalid function key: {other}")));
+                }
+            } else {
+                other.to_string()
+            }
+        }
+    };
+    out.push(mapped);
+    Ok(out.join("+"))
+}
+
+#[cfg(target_os = "linux")]
 mod guarded {
+    use super::{read_state_file, xdotool_chord};
+    use serde_json::Value;
     use sky_core::SkyError;
     use sky_platform::linux::LinuxDriver;
     use sky_platform::{
-        ClickKind, ControlMap, DisplayGeometry, Frame, NormRect, Permissions, PlatformDriver,
-        RectPx, WindowInfo,
+        ClickKind, Control, ControlMap, ControlRole, DisplayGeometry, Frame, NormRect, Permissions,
+        PlatformDriver, RectPx, WindowInfo,
     };
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Wraps the real Linux X11 driver; every capture/input verifies the active
@@ -269,20 +353,26 @@ mod guarded {
     pub struct GuardedDriver {
         inner: LinuxDriver,
         expected_title: String,
+        state_path: PathBuf,
         captures: AtomicUsize,
     }
 
     impl GuardedDriver {
-        pub fn new(inner: LinuxDriver, expected_title: impl Into<String>) -> Self {
+        pub fn new(
+            inner: LinuxDriver,
+            expected_title: impl Into<String>,
+            state_path: impl Into<PathBuf>,
+        ) -> Self {
             Self {
                 inner,
                 expected_title: expected_title.into(),
+                state_path: state_path.into(),
                 captures: AtomicUsize::new(0),
             }
         }
 
         fn fixture_window_id(&self) -> Result<u32, SkyError> {
-            let search = std::process::Command::new("xdotool")
+            let search = Command::new("xdotool")
                 .args(["search", "--onlyvisible", "--name", &self.expected_title])
                 .output()
                 .map_err(|e| SkyError::Unavailable(format!("xdotool search failed: {e}")))?;
@@ -292,13 +382,101 @@ mod guarded {
                     self.expected_title
                 )));
             }
-            String::from_utf8_lossy(&search.stdout)
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .ok_or_else(|| SkyError::Permission("fixture window id missing".into()))?
-                .parse::<u32>()
-                .map_err(|e| SkyError::Permission(format!("fixture window id: {e}")))
+            let expected = self.expected_title.trim();
+            for line in String::from_utf8_lossy(&search.stdout).lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let id = line
+                    .parse::<u32>()
+                    .map_err(|e| SkyError::Permission(format!("fixture window id: {e}")))?;
+                let name = Command::new("xdotool")
+                    .args(["getwindowname", line])
+                    .output()
+                    .map_err(|e| {
+                        SkyError::Unavailable(format!("xdotool getwindowname failed: {e}"))
+                    })?;
+                if name.status.success() && String::from_utf8_lossy(&name.stdout).trim() == expected
+                {
+                    return Ok(id);
+                }
+            }
+            Err(SkyError::Permission(
+                "fixture window id missing or exact title mismatch".into(),
+            ))
+        }
+
+        fn xdotool_window_click(
+            &self,
+            id: u32,
+            button: u8,
+            repeat: u32,
+            delay_ms: u32,
+        ) -> Result<(), SkyError> {
+            let id_s = id.to_string();
+            let repeat_s = repeat.max(1).to_string();
+            let delay_s = delay_ms.to_string();
+            let button_s = button.to_string();
+            let out = Command::new("xdotool")
+                .args([
+                    "click", "--window", &id_s, "--repeat", &repeat_s, "--delay", &delay_s,
+                    &button_s,
+                ])
+                .output()
+                .map_err(|e| SkyError::Unavailable(format!("xdotool click --window: {e}")))?;
+            if !out.status.success() {
+                return Err(SkyError::Backend(format!(
+                    "xdotool click --window {id} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            Ok(())
+        }
+
+        fn xdotool_window_key(&self, id: u32, chord: &str) -> Result<(), SkyError> {
+            let mapped = xdotool_chord(chord)?;
+            let id_s = id.to_string();
+            let out = Command::new("xdotool")
+                .args(["key", "--window", &id_s, "--delay", "20", &mapped])
+                .output()
+                .map_err(|e| SkyError::Unavailable(format!("xdotool key --window: {e}")))?;
+            if !out.status.success() {
+                return Err(SkyError::Backend(format!(
+                    "xdotool key --window {id} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            Ok(())
+        }
+
+        fn xdotool_window_type(&self, id: u32, text: &str) -> Result<(), SkyError> {
+            let id_s = id.to_string();
+            let mut child = Command::new("xdotool")
+                .args(["type", "--window", &id_s, "--delay", "0", "--file", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| SkyError::Unavailable(format!("xdotool type --window: {e}")))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(e) = stdin.write_all(text.as_bytes()) {
+                    drop(stdin);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(SkyError::Backend(format!("xdotool type stdin: {e}")));
+                }
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| SkyError::Backend(format!("xdotool type wait: {e}")))?;
+            if !out.status.success() {
+                return Err(SkyError::Backend(format!(
+                    "xdotool type --window {id} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            Ok(())
         }
 
         fn active_fixture_bounds(&self) -> Result<RectPx, SkyError> {
@@ -314,7 +492,10 @@ mod guarded {
 
         pub fn assert_active(&self) -> Result<(), SkyError> {
             let id = self.fixture_window_id()?;
-            self.inner.focus_window_px(id)?;
+            let _ = Command::new("xdotool")
+                .args(["windowraise", &id.to_string()])
+                .stderr(Stdio::null())
+                .status();
             self.active_fixture_bounds().map(|_| ())
         }
 
@@ -363,7 +544,7 @@ mod guarded {
                 .ok_or_else(|| SkyError::Unavailable("xdotool pointer window missing".into()))
         }
 
-        fn ensure_pointer_inside_fixture(&self) -> Result<(), SkyError> {
+        fn ensure_pointer_inside_fixture(&self) -> Result<u32, SkyError> {
             let (px, py) = self.inner.pointer_position_px()?;
             let id = self.fixture_window_id()?;
             let bounds = self.inner.window_bounds_px(id)?;
@@ -383,7 +564,7 @@ mod guarded {
                     "refusing fixture eval action: window {under} is under the pointer, expected fixture {id}"
                 )));
             }
-            Ok(())
+            Ok(id)
         }
 
         /// Place the pointer at the fixture window center before a task so a
@@ -433,34 +614,55 @@ mod guarded {
         }
 
         fn click(&self, kind: ClickKind, at: Option<(f32, f32)>) -> Result<(), SkyError> {
-            match at {
+            let id = match at {
                 Some((nx, ny)) => {
                     self.move_pointer(nx, ny)?;
-                    self.ensure_pointer_inside_fixture()?;
+                    self.ensure_pointer_inside_fixture()?
                 }
                 None => self.ensure_pointer_inside_fixture()?,
-            }
+            };
             if std::env::var("SKY_EVAL_DEBUG_INPUT").ok().as_deref() == Some("1") {
                 let pos = self.inner.pointer_position_px();
                 let win = self.pointer_window();
-                eprintln!("[input click] at={at:?} pos={pos:?} win={win:?}");
+                eprintln!(
+                    "[input click] at={at:?} pos={pos:?} win={win:?} target={id} method=window-send-event"
+                );
             }
-            self.inner.click(kind, None)
+            // COSMIC XWayland drops XTest fake buttons, and GTK3's default
+            // XI2 path ignores core XSendEvent synthetic events. The fixture
+            // launches with GDK_CORE_DEVICE_EVENTS=1, so window-targeted
+            // SendEvent clicks/keys/scroll reach only the exact fixture window.
+            let (button, repeat, delay_ms) = match kind {
+                ClickKind::Left => (1u8, 1u32, 0u32),
+                ClickKind::Right => (3u8, 1u32, 0u32),
+                ClickKind::Double => (1u8, 2u32, 40u32),
+            };
+            self.xdotool_window_click(id, button, repeat, delay_ms)
         }
 
         fn scroll(&self, dy: i64) -> Result<(), SkyError> {
-            self.ensure_pointer_inside_fixture()?;
-            self.inner.scroll(dy)
+            if dy == 0 {
+                return Ok(());
+            }
+            let id = self.ensure_pointer_inside_fixture()?;
+            let button = if dy > 0 { 5u8 } else { 4u8 };
+            let notches = ((dy.abs() + 119) / 120).clamp(1, 25) as u32;
+            self.xdotool_window_click(id, button, notches, 15)
         }
 
         fn press(&self, chord: &str) -> Result<(), SkyError> {
-            self.assert_active()?;
-            self.inner.press(chord)
+            let id = self.fixture_window_id()?;
+            self.active_fixture_bounds()?;
+            self.xdotool_window_key(id, chord)
         }
 
         fn type_text(&self, text: &str) -> Result<(), SkyError> {
-            self.assert_active()?;
-            self.inner.type_text(text)
+            if text.is_empty() {
+                return Ok(());
+            }
+            let id = self.fixture_window_id()?;
+            self.active_fixture_bounds()?;
+            self.xdotool_window_type(id, text)
         }
 
         fn open_app(&self, _app: &str) -> Result<(), SkyError> {
@@ -474,9 +676,59 @@ mod guarded {
         }
 
         fn control_map(&self) -> Result<Option<ControlMap>, SkyError> {
-            // Keep live fixture runs screenshot-driven; do not read AT-SPI trees
-            // of other applications while the eval runs.
-            Ok(None)
+            // Simulated accessibility map from the controlled fixture state
+            // (never reads AT-SPI trees of other applications). Labels/centers
+            // match the fixture's normalized window-local coordinates.
+            let state = read_state_file(&self.state_path).ok();
+            let Some(targets) = state
+                .as_ref()
+                .and_then(|s| s.get("targets"))
+                .and_then(Value::as_object)
+            else {
+                return Ok(None);
+            };
+            let mut controls = Vec::new();
+            for (key, role, name, id) in [
+                ("entry", ControlRole::TextField, "Note text field", "entry"),
+                ("add_note", ControlRole::Button, "Add Note", "add_note"),
+                (
+                    "reminders",
+                    ControlRole::Checkbox,
+                    "Enable Reminders",
+                    "reminders",
+                ),
+            ] {
+                let Some(arr) = targets.get(key).and_then(Value::as_array) else {
+                    continue;
+                };
+                let (Some(x), Some(y)) = (
+                    arr.first().and_then(Value::as_f64),
+                    arr.get(1).and_then(Value::as_f64),
+                ) else {
+                    continue;
+                };
+                let x = x as f32;
+                let y = y as f32;
+                controls.push(Control {
+                    id: id.into(),
+                    role,
+                    name: name.into(),
+                    left: (x - 10.0).clamp(0.0, 990.0),
+                    top: (y - 10.0).clamp(0.0, 990.0),
+                    w: 20.0,
+                    h: 20.0,
+                    x: x.clamp(0.0, 1000.0),
+                    y: y.clamp(0.0, 1000.0),
+                });
+            }
+            if controls.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(ControlMap {
+                app: "sky-eval-fixture".into(),
+                window: self.expected_title.clone(),
+                controls,
+            }))
         }
 
         fn permissions(&self) -> Permissions {
@@ -536,6 +788,23 @@ mod tests {
             &serde_json::json!({"missing": 1}),
             &actual
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdotool_chord_maps_closed_grammar() {
+        assert_eq!(xdotool_chord("ctrl+c").unwrap(), "ctrl+c");
+        assert_eq!(
+            xdotool_chord("primary+shift+tab").unwrap(),
+            "ctrl+shift+Tab"
+        );
+        assert_eq!(xdotool_chord("meta+pagedown").unwrap(), "super+Next");
+        assert_eq!(xdotool_chord("alt+f4").unwrap(), "alt+F4");
+        assert_eq!(xdotool_chord("ctrl+=").unwrap(), "ctrl+equal");
+        assert_eq!(xdotool_chord("space").unwrap(), "space");
+        assert!(xdotool_chord("ctrl+nope").is_err());
+        assert!(xdotool_chord("hyper+a").is_err());
+        assert!(xdotool_chord("f13").is_err());
     }
 
     #[test]
@@ -606,6 +875,106 @@ mod tests {
         assert_eq!(state["notes"], serde_json::json!([]));
         assert_eq!(state["reminders"], false);
         assert_eq!(state["scrolled"], false);
+        assert_eq!(state["targets"], serde_json::json!({}));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "live guarded fixture input smoke; set SKY_LIVE=1 on a controlled desktop"]
+    fn live_guarded_fixture_input_smoke() {
+        use sky_platform::{ClickKind, PlatformDriver};
+        if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
+            return;
+        }
+        if std::env::var("DISPLAY")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+            || Command::new("xdotool").arg("--version").output().is_err()
+        {
+            eprintln!("live fixture smoke skipped: DISPLAY or xdotool unavailable");
+            return;
+        }
+        let title = format!("Sky Eval Fixture Smoke {}-0", std::process::id());
+        let mut fixture = FixtureApp::launch(
+            &root(),
+            "python3",
+            "eval/fixture_app/fixture_app.py",
+            &title,
+        )
+        .expect("launch fixture app");
+        let ready = fixture
+            .wait_ready(Duration::from_secs(8))
+            .expect("fixture ready");
+        fixture.activate().expect("activate fixture");
+        let inner = sky_platform::linux::LinuxDriver::detect().expect("LinuxDriver detect");
+        let driver = GuardedDriver::new(inner, title.clone(), fixture.state_path());
+        driver.assert_active().expect("guarded fixture active");
+        driver
+            .park_pointer_in_fixture()
+            .expect("park pointer in fixture");
+        let targets = ready
+            .get("targets")
+            .and_then(Value::as_object)
+            .expect("fixture ready state includes targets");
+        let target = |name: &str| -> (f32, f32) {
+            let arr = targets
+                .get(name)
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("fixture target {name} missing"));
+            (
+                arr.first().and_then(Value::as_f64).expect("target x") as f32,
+                arr.get(1).and_then(Value::as_f64).expect("target y") as f32,
+            )
+        };
+
+        let wait_exact = |exp: Value| {
+            let state = fixture
+                .wait_state_matches(Some(&exp), Duration::from_secs(2))
+                .expect("fixture state readable");
+            assert!(
+                json_subset_matches(&exp, &state),
+                "expected subset {exp}, got {state}"
+            );
+        };
+
+        let (rx, ry) = target("reminders");
+        driver
+            .click(ClickKind::Left, Some((rx, ry)))
+            .expect("click reminders");
+        wait_exact(serde_json::json!({"reminders": true}));
+
+        let (ex, ey) = target("entry");
+        driver
+            .click(ClickKind::Left, Some((ex, ey)))
+            .expect("click entry");
+        driver.type_text("hello").expect("type hello");
+        wait_exact(serde_json::json!({"typed_text": "hello"}));
+        driver.press("x").expect("press x");
+        wait_exact(serde_json::json!({"typed_text": "hellox"}));
+        driver.press("backspace").expect("press backspace");
+        wait_exact(serde_json::json!({"typed_text": "hello"}));
+
+        let (ax, ay) = target("add_note");
+        driver
+            .click(ClickKind::Left, Some((ax, ay)))
+            .expect("click add note");
+        wait_exact(serde_json::json!({
+            "add_note_clicks": 1,
+            "notes": ["hello"]
+        }));
+
+        let (lx, ly) = target("notes_list");
+        driver
+            .move_pointer(lx, ly)
+            .expect("move pointer to notes list");
+        driver.scroll(360).expect("scroll notes list");
+        wait_exact(serde_json::json!({"scrolled": true}));
+
+        let frame = driver.capture_screen().expect("capture fixture window");
+        assert!(frame.width > 0 && frame.height > 0);
+        assert!(!frame.bytes.is_empty());
+        fixture.terminate();
     }
 }

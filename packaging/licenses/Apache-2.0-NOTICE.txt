@@ -1,0 +1,18 @@
+Apache License 2.0 — attribution notice
+=======================================
+
+The following components are licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Model weights are NOT bundled and
+are downloaded only on explicit user action.
+
+- Qwen3.5-4B, Qwen3-VL-2B-Instruct, Qwen3-ASR-0.6B (Qwen / Alibaba Cloud;
+  GGUF conversions by unsloth as listed in models.toml) — Apache-2.0.
+- Kokoro-82M TTS model (Kokoro contributors / hexgrad; ONNX/HF distribution) —
+  Apache-2.0.
+- GPUI and gpui_platform 0.3.0 (Zed Industries) — Apache-2.0, compiled into
+  the app binary.
+
+When redistributing the app or any bundled weights/runtime, include a copy of
+the Apache License 2.0 text and preserve any upstream NOTICE files and
+attributions. No license text is reproduced here in full; obtain it from
+https://www.apache.org/licenses/LICENSE-2.0 or the upstream component.

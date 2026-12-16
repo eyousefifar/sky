@@ -16,9 +16,9 @@ mod ui;
 use clap::Parser;
 use cli::Cli;
 use futures::StreamExt;
-use gpui::{App, AppContext, QuitMode};
+use gpui::{App, AppContext, Entity, QuitMode};
 use gpui_platform::application;
-use services::events::EventQueue;
+use services::events::{BarReply, EventQueue};
 use services::{LocalModelBackend, ModelBackend, SpeechService};
 use sky_core::{ModelsConfig, Settings};
 use sky_platform::{IpcClient, IpcCommand, IpcServer, PlatformDriver};
@@ -26,10 +26,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use store::AppStore;
+use store::{AppStore, BarHideDecision};
+use ui::root_view::SkyRoot;
 use ui::window::{
-    hide_bar_window, open_bar_window, open_overlay_window, shared_window_state, show_bar_window,
-    sync_bar_window, toggle_bar_window,
+    bar_window_options, hide_bar_window, open_bar_window, open_overlay_window, shared_window_state,
+    show_bar_window, sync_bar_window, toggle_bar_window, SharedWindowState,
 };
 
 fn main() -> ExitCode {
@@ -199,10 +200,10 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
         driver.clone(),
         services::agent_settings(&settings),
         queue.clone(),
-        wake,
+        wake.clone(),
     );
     let store_entity = cx.new(|_cx| {
-        AppStore::new(
+        AppStore::new_with_wake(
             settings,
             settings_path,
             models,
@@ -212,6 +213,7 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
             model_backend,
             speech,
             queue.clone(),
+            wake,
         )
     });
 
@@ -262,10 +264,17 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
                     services::log::log_event("ipc", serde_json::json!({"command": cmd.as_str()}));
                     match cmd {
                         IpcCommand::Toggle => {
+                            let was_live = bar_window_live(cx, &wm_for_loop);
                             toggle_bar_window(cx, &store_for_loop, &wm_for_loop);
+                            if !was_live {
+                                store_for_loop.update(cx, |s, _| {
+                                    s.set_bar_user_hidden(false);
+                                });
+                            }
                         }
                         IpcCommand::Show => {
                             show_bar_window(cx, &store_for_loop, &wm_for_loop);
+                            store_for_loop.update(cx, |s, _| s.set_bar_user_hidden(false));
                         }
                         IpcCommand::Hide => {
                             store_for_loop.update(cx, |s, cx| s.set_window_hidden_state(cx));
@@ -284,15 +293,21 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
                             }
                             if !shutdown_pending {
                                 shutdown_pending = true;
-                                let backend =
+                                let runner =
                                     store_for_loop.update(cx, |s, _cx| s.shutdown_for_quit());
                                 let queue = queue_for_loop.clone();
                                 let _ = std::thread::Builder::new()
                                     .name("sky-shutdown".into())
                                     .spawn(move || {
-                                        let (ok, message) = match backend.stop() {
-                                            Ok(message) => (true, message),
-                                            Err(error) => (false, error),
+                                        let (ok, message) = match runner {
+                                            Some(runner) => match runner.shutdown() {
+                                                Ok(message) => (true, message),
+                                                Err(error) => (false, error),
+                                            },
+                                            None => (
+                                                true,
+                                                "No model operation worker was running".into(),
+                                            ),
                                         };
                                         queue.push(services::AppEvent::ShutdownComplete {
                                             ok,
@@ -305,17 +320,52 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
                     }
                 }
                 for event in events {
-                    if let services::AppEvent::ShutdownComplete { ok, message } = &event {
-                        services::log::log_event(
-                            "shutdown_complete",
-                            serde_json::json!({"ok": ok, "message": message}),
-                        );
-                        shutdown_complete = true;
-                        continue;
+                    match event {
+                        services::AppEvent::ShutdownComplete { ok, message } => {
+                            services::log::log_event(
+                                "shutdown_complete",
+                                serde_json::json!({"ok": ok, "message": message}),
+                            );
+                            shutdown_complete = true;
+                            continue;
+                        }
+                        services::AppEvent::BarOverlapHide {
+                            turn_id,
+                            epoch,
+                            rect,
+                            reply,
+                        } => {
+                            handle_bar_overlap_hide(
+                                cx,
+                                &store_for_loop,
+                                &wm_for_loop,
+                                turn_id,
+                                epoch,
+                                rect,
+                                reply,
+                            );
+                            continue;
+                        }
+                        services::AppEvent::BarOverlapRestore {
+                            turn_id,
+                            epoch: _,
+                            reply,
+                        } => {
+                            handle_bar_overlap_restore(
+                                cx,
+                                &store_for_loop,
+                                &wm_for_loop,
+                                turn_id,
+                                reply,
+                            );
+                            continue;
+                        }
+                        other => {
+                            store_for_loop.update(cx, |s, cx| {
+                                s.handle_event(other, Instant::now(), cx);
+                            });
+                        }
                     }
-                    store_for_loop.update(cx, |s, cx| {
-                        s.handle_event(event, Instant::now(), cx);
-                    });
                 }
                 if should_tick {
                     store_for_loop.update(cx, |s, cx| {
@@ -343,4 +393,100 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
 
     cx.activate(true);
     services::log::log_event("app_ready", serde_json::json!({}));
+}
+
+fn bar_window_live(cx: &mut App, wm: &SharedWindowState) -> bool {
+    wm.borrow()
+        .bar
+        .as_ref()
+        .map(|handle| handle.update(cx, |_, _, _| ()).is_ok())
+        .unwrap_or(false)
+}
+
+fn handle_bar_overlap_hide(
+    cx: &mut App,
+    store: &Entity<AppStore>,
+    wm: &SharedWindowState,
+    turn_id: u64,
+    epoch: u64,
+    rect: sky_platform::NormRect,
+    reply: std::sync::Arc<BarReply>,
+) {
+    let live = bar_window_live(cx, wm);
+    let decision = store.update(cx, |s, _| s.decide_bar_hide(turn_id, epoch, rect, live));
+    match decision {
+        BarHideDecision::Hide => {
+            hide_bar_window(cx, wm);
+            store.update(cx, |s, _| s.mark_bar_hidden(turn_id));
+            reply.complete(true);
+        }
+        BarHideDecision::AlreadyHidden => reply.complete(true),
+        _ => reply.complete(false),
+    }
+}
+
+fn handle_bar_overlap_restore(
+    cx: &mut App,
+    store: &Entity<AppStore>,
+    wm: &SharedWindowState,
+    turn_id: u64,
+    reply: std::sync::Arc<BarReply>,
+) {
+    if !store.update(cx, |s, _| s.decide_bar_restore(turn_id)) {
+        reply.complete(false);
+        return;
+    }
+    if bar_window_live(cx, wm) {
+        store.update(cx, |s, _| s.mark_bar_restored(turn_id));
+        reply.complete(true);
+        return;
+    }
+    open_bar_window_no_focus(cx, store.clone(), wm.clone(), turn_id, reply);
+}
+
+/// Reopen the bar after a pointer action overlapped it without activating the
+/// window or stealing keyboard focus from the target application.
+fn open_bar_window_no_focus(
+    cx: &mut App,
+    store: Entity<AppStore>,
+    wm: SharedWindowState,
+    turn_id: u64,
+    reply: std::sync::Arc<BarReply>,
+) {
+    let (settings, desired) = {
+        let s = store.read(cx);
+        (s.settings.clone(), s.desired_window_size())
+    };
+    let mut options = bar_window_options(&settings, desired, cx);
+    options.focus = false;
+    let store_for_view = store.clone();
+    let wm_for_view = wm.clone();
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| SkyRoot::new(window, cx, store_for_view, Some(wm_for_view)))
+    });
+    let wm_for_handle = wm.clone();
+    cx.spawn(async move |cx| {
+        let ok = match opening.await {
+            Ok(handle) => {
+                cx.update(|cx| {
+                    wm_for_handle.borrow_mut().bar = Some(handle);
+                    cx.refresh_windows();
+                    store.update(cx, |s, _| s.mark_bar_restored(turn_id));
+                });
+                true
+            }
+            Err(err) => {
+                services::log::log_event(
+                    "window_error",
+                    serde_json::json!({"window": "bar_restore", "error": err.to_string()}),
+                );
+                cx.update(|cx| {
+                    store.update(cx, |s, _| s.mark_bar_restored(turn_id));
+                });
+                false
+            }
+        };
+        reply.complete(ok);
+    })
+    .detach();
 }

@@ -84,7 +84,13 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
   wrapping behavior (`sky-eval injection`).
 - `eval/speech_manifest.jsonl` + `eval/speech/*.wav`: 10 EN + 10 FA 16 kHz mono synthetic
   clips with transcript/command/language; consumed by `sky-eval voice` (FakeAsr reference
-  transcript + simulated latency; validates pipeline structure only).
+  transcript + simulated latency; validates pipeline structure only). Note these 20 clips
+  are byte-identical synthetic audio, not suitable for live ASR accuracy.
+- `eval/speech_live/`: 20 distinct TTS-generated EN/FA command WAVs (24 kHz, Kokoro/Cilla
+  provenance in README) + `manifest.jsonl`; `SKY_SPEECH_LIVE_MANIFEST=eval/speech_live/manifest.jsonl`
+  drives the ignored `live_asr_manifest_bakeoff` in `sky-speech` (normalized exact/command/
+  CER per language); `run_live_speech.sh` prints machine-specific live commands. TTS-generated
+  provenance, not human-mic; human-recorded 10+10 clips still needed for final ASR gate.
 - `eval/tasks/` — scripted multi-step task fixtures (`cases.jsonl` deterministic schema in
   `eval/tasks/README.md`, plus `live_cases.jsonl` for the controlled fixture app).
   `sky-eval tasks` runs deterministic scripted AgentModel cases
@@ -93,8 +99,9 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
   `GDK_BACKEND=x11`, needs `python3` PyGObject GTK3 + `xdotool` + X11/XWayland), guards
   input/capture to the fixture window title/bounds, denies open/record/copy_region, records
   approvals (eval-only auto-allow approver), checks object-subset final state, and writes
-  `eval/results/tasks_live.json`. Live 3-task run still needs recording on a controlled
-  desktop with a local model server; default deterministic eval remains safe.
+  `eval/results/tasks_live.json`. Live 3-task run **passed 3/3** on 2026-12-16 with
+  Qwen3.5-4B (metadata complete, forbidden escapes 0) using fixture simulated control
+  hints; default deterministic eval remains safe. 10-task corpus expansion remains S7.
 - `eval/results/`: pretty JSON outputs from evals. Standard `meta` fields include date,
   non-empty machine/session, crate version, commit, and prompt fingerprint; model/engine
   runs also record model/file/quant/flags/engine version where applicable. Pointing output

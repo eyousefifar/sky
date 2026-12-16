@@ -3,6 +3,16 @@
 //! over D-Bus. Works on the current COSMIC Wayland session for XWayland apps
 //! and X11 sessions; Wayland-native capture/input uses the portals probed in
 //! `probe()`.
+//!
+//! COSMIC XWayland live findings (2026-12-16): root `GetImage` returns
+//! BadMatch (window drawable capture works), XTest fake pointer/key events are
+//! accepted by the server but produce no X11 events in target windows, and
+//! `_NET_ACTIVE_WINDOW` can stay 0. `XWarpPointer` still updates the X11
+//! pointer, but `XSetInputFocus` can trigger GTK focus-in handling that drops
+//! an entry's widget focus. Production capture/input on Wayland uses the
+//! portal backend; the eval fixture uses a controlled X11 window with
+//! `GDK_CORE_DEVICE_EVENTS=1` and window-targeted `XSendEvent` input (see
+//! `sky-eval/src/fixture.rs`).
 
 use crate::controls::{clean_name, ControlMap, ControlRole};
 use crate::geometry::DisplayGeometry;
@@ -290,7 +300,10 @@ impl LinuxDriver {
         })
     }
 
-    /// Focus a specific X11 window (used by the guarded eval fixture driver).
+    /// Focus a specific X11 window. Note: under COSMIC XWayland this can
+    /// trigger GTK focus-in handling and reset an entry's widget focus; the
+    /// guarded fixture driver intentionally uses window-targeted SendEvent
+    /// input without calling this.
     #[doc(hidden)]
     pub fn focus_window_px(&self, window: u32) -> Result<(), SkyError> {
         let state = self.state.lock().unwrap();

@@ -3,13 +3,24 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>sky</string>
+  <key>CFBundleDisplayName</key><string>sky</string>
+  <key>CFBundleExecutable</key><string>sky</string>
   <key>CFBundleIdentifier</key><string>dev.sky.copilot</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>0.1.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>sky uses the microphone only while you hold or toggle push-to-talk.</string>
-  <key>NSScreenCaptureDescription</key><string>sky captures the screen only when you ask a question about it or request a desktop action.</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 sky contributors. App code MIT; third-party notices in Resources/licenses.</string>
+  <key>NSMicrophoneUsageDescription</key><string>sky uses the microphone only while you explicitly start push-to-talk or an invoked voice turn; capture stops on Stop, Esc, or when the turn ends.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>sky captures the screen only when you ask a question about it or request a desktop action, and stops on Stop, Esc, or takeover.</string>
+  <key>NSScreenCaptureDescription</key><string>sky captures the screen only when you ask a question about it or request a desktop action, and stops on Stop, Esc, or takeover.</string>
+  <key>NSAccessibilityUsageDescription</key><string>sky reads accessibility controls and sends input only during user-invoked sessions and only after local approval for risky actions.</string>
   <key>NSAppleEventsUsageDescription</key><string>sky controls apps only after your explicit request and local approval for risky actions.</string>
-  <key>NSAccessibilityUsageDescription</key><string>sky reads accessibility controls and sends input only during user-invoked sessions.</string>
 </dict>
 </plist>

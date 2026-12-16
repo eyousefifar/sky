@@ -413,6 +413,7 @@ impl Agent {
         let mut actions_all: Vec<Action> = Vec::new();
         let mut correction_used = false;
         let mut answer_accum = String::new();
+        let mut last_batch: Option<Vec<Action>> = None;
 
         if kind == TurnKind::AskAct {
             guard.check()?;
@@ -503,6 +504,20 @@ impl Agent {
                 }
                 return Err(SkyError::Action(e));
             }
+            // Do not execute the exact same batch twice in a row: a repeated
+            // proposal after a successful batch is treated as completion (or
+            // a loop), preventing double toggles/clicks.
+            if last_batch.as_ref() == Some(&steps) && steps.iter().any(mutates) {
+                let text = if answer_accum.is_empty() {
+                    "Repeated action batch skipped; no further actions needed.".to_string()
+                } else {
+                    answer_accum.clone()
+                };
+                let mut out = TurnOutcome::done("ask_act", text);
+                out.rounds = round;
+                out.actions = actions_all;
+                return Ok(out);
+            }
 
             let mut mutated = false;
             for step in &steps {
@@ -561,6 +576,10 @@ impl Agent {
 
             if mutated {
                 guard.check()?;
+                // Allow the target app/compositor a short settle before the
+                // fresh verification frame (XWayland/GTK repaint latency).
+                std::thread::sleep(Duration::from_millis(60));
+                guard.check()?;
                 let previous_hash = frame.as_ref().map(|f| f.hash);
                 let fresh = self.driver.capture_screen()?;
                 guard.check()?;
@@ -580,6 +599,7 @@ impl Agent {
                 observation = Some("Non-mutating actions executed.".to_string());
                 screen_changed = Some(false);
             }
+            last_batch = Some(steps);
         }
         Err(SkyError::Backend(format!(
             "task exceeded {} model rounds",

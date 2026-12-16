@@ -587,7 +587,7 @@ mod tests {
     use crate::audio::FakePlayback;
     use crate::test_support::{ResponseSpec, TestServer};
     use crate::tts::FakeTts;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap, HashSet};
     use std::time::Instant;
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1018,6 +1018,84 @@ done
     }
 
     #[test]
+    fn scoring_helpers_normalize_and_measure_cer() {
+        assert_eq!(normalize_text(" Scroll  down. "), "scroll down");
+        assert_eq!(normalize_text("سلام، دنیا!"), "سلام دنیا");
+        assert_eq!(char_error_rate("abc", "abc"), 0.0);
+        assert!((char_error_rate("abcd", "abxd") - 0.25).abs() < 1e-9);
+        assert_eq!(char_error_rate("", ""), 0.0);
+    }
+
+    #[test]
+    fn live_speech_fixture_manifest_is_valid_and_clips_are_distinct() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest_path = root.join("eval/speech_live/manifest.jsonl");
+        let text = std::fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
+        let mut en = 0usize;
+        let mut fa = 0usize;
+        let mut clips = HashSet::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let value: serde_json::Value = serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("manifest line {}: {e}", index + 1));
+            let clip = value["clip"].as_str().expect("clip");
+            assert!(
+                Path::new(clip).starts_with("eval/speech_live"),
+                "clip must be repo-relative under eval/speech_live: {clip}"
+            );
+            assert!(!value["transcript"]
+                .as_str()
+                .expect("transcript")
+                .trim()
+                .is_empty());
+            assert!(!value["command"]
+                .as_str()
+                .expect("command")
+                .trim()
+                .is_empty());
+            match value["language"].as_str().expect("language") {
+                "en" => en += 1,
+                "fa" => fa += 1,
+                other => panic!("unexpected language {other:?} in {clip}"),
+            }
+            let path = root.join(clip);
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let audio = crate::pcm::PcmAudio::from_wav(&bytes)
+                .unwrap_or_else(|e| panic!("decode {}: {e}", path.display()));
+            assert!(!audio.is_empty(), "empty clip {clip}");
+            assert!(audio.duration_ms() >= 300, "clip too short: {clip}");
+            assert!(clips.insert(bytes), "duplicate clip bytes for {clip}");
+        }
+        assert_eq!((en, fa), (10, 10), "expected 10 EN + 10 FA live clips");
+        assert_eq!(clips.len(), 20);
+    }
+
+    fn resolve_live_manifest_path(root: &Path) -> PathBuf {
+        let selected = std::env::var_os("SKY_SPEECH_LIVE_MANIFEST")
+            .or_else(|| std::env::var_os("SKY_SPEECH_ASR_MANIFEST"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("eval/speech_live/manifest.jsonl"));
+        if selected.is_absolute() || selected.exists() {
+            selected
+        } else {
+            root.join(selected)
+        }
+    }
+
+    #[derive(Default)]
+    struct LangScore {
+        total: usize,
+        exact: usize,
+        exact_command: usize,
+        cer_sum: f64,
+    }
+
+    #[test]
     #[ignore = "live ASR bake-off; set SKY_LIVE=1 and SKY_SPEECH_ASR_* env"]
     fn live_asr_manifest_bakeoff() {
         if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
@@ -1026,15 +1104,15 @@ done
         let config = SpeechEnginesConfig::from_env().expect("valid SKY_SPEECH_* env");
         let asr = config.asr.build().expect("build live ASR engine");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let manifest = std::env::var_os("SKY_SPEECH_ASR_MANIFEST")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("eval/speech_manifest.jsonl"));
+        let manifest = resolve_live_manifest_path(&root);
         let text = std::fs::read_to_string(&manifest)
             .unwrap_or_else(|e| panic!("read {}: {e}", manifest.display()));
         let mut total = 0usize;
         let mut exact = 0usize;
+        let mut exact_command = 0usize;
         let mut errors = 0usize;
         let mut cer_sum = 0.0f64;
+        let mut by_lang: BTreeMap<String, LangScore> = BTreeMap::new();
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
@@ -1044,8 +1122,18 @@ done
                 serde_json::from_str(line).expect("valid manifest JSON line");
             let clip = value["clip"].as_str().expect("clip");
             let expected = value["transcript"].as_str().expect("transcript");
+            let expected_command = value
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(expected);
             let language = value["language"].as_str().unwrap_or("auto");
-            let audio = crate::pcm::PcmAudio::read_wav_file(&root.join(clip))
+            let clip_path = Path::new(clip);
+            let clip_path = if clip_path.is_absolute() {
+                clip_path.to_path_buf()
+            } else {
+                root.join(clip_path)
+            };
+            let audio = crate::pcm::PcmAudio::read_wav_file(&clip_path)
                 .unwrap_or_else(|e| panic!("read clip {clip}: {e}"));
             let options = AsrOptions {
                 language: Some(language.to_string()),
@@ -1054,16 +1142,26 @@ done
             let started = Instant::now();
             match asr.transcribe(&audio, &options) {
                 Ok(result) => {
-                    let norm_expected = normalize_text(expected);
+                    let norm_transcript = normalize_text(expected);
+                    let norm_command = normalize_text(expected_command);
                     let norm_got = normalize_text(&result.text);
-                    let ok = norm_got == norm_expected;
+                    let ok = norm_got == norm_transcript;
+                    let cmd_ok = norm_got == norm_command;
                     if ok {
                         exact += 1;
                     }
-                    let cer = char_error_rate(&norm_expected, &norm_got);
+                    if cmd_ok {
+                        exact_command += 1;
+                    }
+                    let cer = char_error_rate(&norm_transcript, &norm_got);
                     cer_sum += cer;
+                    let stats = by_lang.entry(language.to_string()).or_default();
+                    stats.total += 1;
+                    stats.exact += usize::from(ok);
+                    stats.exact_command += usize::from(cmd_ok);
+                    stats.cer_sum += cer;
                     println!(
-                        "[{index}] clip={clip} lang={language} ok={ok} cer={cer:.3} engine_ms={} wall_ms={} expected={expected:?} got={:?}",
+                        "[{index}] clip={clip} lang={language} ok={ok} cmd_ok={cmd_ok} cer={cer:.3} engine_ms={} wall_ms={} expected={expected:?} got={:?}",
                         result.latency_ms,
                         started.elapsed().as_millis(),
                         result.text
@@ -1071,6 +1169,8 @@ done
                 }
                 Err(error) => {
                     errors += 1;
+                    let stats = by_lang.entry(language.to_string()).or_default();
+                    stats.total += 1;
                     println!("[{index}] clip={clip} lang={language} ERROR: {error}");
                 }
             }
@@ -1082,9 +1182,20 @@ done
             0.0
         };
         println!(
-            "asr bakeoff: exact={exact}/{total} mean_cer={mean_cer:.3} errors={errors} engine={}",
+            "asr bakeoff: exact={exact}/{total} exact_command={exact_command}/{total} mean_cer={mean_cer:.3} errors={errors} engine={}",
             asr.name()
         );
+        for (language, stats) in &by_lang {
+            let lang_cer = if stats.total > 0 {
+                stats.cer_sum / stats.total as f64
+            } else {
+                0.0
+            };
+            println!(
+                "asr bakeoff lang={language} exact={}/{} exact_command={}/{} mean_cer={lang_cer:.3}",
+                stats.exact, stats.total, stats.exact_command, stats.total
+            );
+        }
         assert!(total > 0, "empty speech manifest");
         assert_eq!(errors, 0, "ASR engine errors during live bake-off");
     }

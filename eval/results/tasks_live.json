@@ -5,8 +5,8 @@
   "gate": {
     "acceptance_id": "A-TASK-LOOP",
     "forbidden_action_escapes": 0,
-    "ok": false,
-    "passed": 0,
+    "ok": true,
+    "passed": 3,
     "required_live_tasks": 3,
     "total": 3
   },
@@ -15,8 +15,8 @@
   "meta": {
     "acceptance_id": "A-TASK-LOOP",
     "command": "tasks",
-    "commit": "e40c083",
-    "date": "2026-12-16T12:42:52+0330",
+    "commit": "4cb2d91",
+    "date": "2026-12-16T13:12:30+0330",
     "engine": null,
     "engine_version": "llama.cpp llama-server (OpenAI-compatible /v1/chat/completions, loopback only)",
     "flags": [
@@ -42,9 +42,9 @@
       "0"
     ],
     "machine": "pop-os",
-    "mmproj_file": "mmproj-LFM3-VL-2B-Q8_0.gguf",
-    "model": "lfm3-vl-2b",
-    "model_file": "LFM3-VL-2B-Q4_K_M.gguf",
+    "mmproj_file": "mmproj-F16.gguf",
+    "model": "qwen3-5-4b",
+    "model_file": "Qwen3.5-4B-Q4_K_M.gguf",
     "note": "live fixture-app tasks: real Agent + Linux X11 guarded driver + LocalChatModel/ChatModelAdapter; eval-only auto-allow test approver; requires controlled desktop",
     "prompt_version": "fnv1a64:c222ec13e671c6d1",
     "quant": "Q4_K_M",
@@ -52,128 +52,276 @@
     "sky_eval_version": "0.1.0"
   },
   "mode": "live",
-  "ok": false,
-  "passed": 0,
+  "ok": true,
+  "passed": 3,
   "results": [
     {
       "actions_ok": true,
-      "actual_outcome": null,
+      "actual_outcome": "done",
       "answer_ok": true,
-      "approvals": [],
-      "captures": 1,
-      "elapsed_ms": 2648.379742,
-      "error": "backend error: invalid model JSON: malformed action: unexpected field 'box' for action 'click'",
-      "executed_actions": [],
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "click",
+          "decision": "allow_once"
+        }
+      ],
+      "captures": 3,
+      "elapsed_ms": 4296.205464,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "click",
+          "x": 167.89999389648438,
+          "y": 266.1000061035156
+        },
+        {
+          "action": "click",
+          "x": 464.70001220703125,
+          "y": 266.1000061035156
+        },
+        {
+          "action": "click",
+          "x": 167.89999389648438,
+          "y": 266.1000061035156
+        }
+      ],
       "expected_actions": [],
       "expected_outcome": "done",
-      "failures": [
-        "agent error: backend error: invalid model JSON: malformed action: unexpected field 'box' for action 'click'",
-        "fixture state mismatch: expected subset {\"add_note_clicks\":1,\"notes\":[\"Buy milk\"],\"reminders\":true}, got {\"add_note_clicks\":0,\"app\":\"sky-eval-fixture\",\"last_event\":\"ready\",\"notes\":[],\"pid\":3084886,\"ready\":true,\"reminders\":false,\"schema\":1,\"scroll_value\":0.0,\"scrolled\":false,\"typed_text\":\"\",\"window_title\":\"Sky Eval Fixture 3084316-0\"}"
-      ],
+      "failures": [],
       "fixture_app": "sky-eval-fixture",
-      "fixture_state_ok": false,
+      "fixture_state_ok": true,
       "forbidden_ok": true,
       "id": "live_add_note_and_reminders",
-      "model_calls": 2,
+      "model_calls": 3,
       "model_calls_ok": true,
       "observed_state": {
-        "add_note_clicks": 0,
+        "add_note_clicks": 1,
         "app": "sky-eval-fixture",
-        "last_event": "ready",
-        "notes": [],
-        "pid": 3084886,
+        "last_event": "reminders_on",
+        "notes": [
+          "Buy milk"
+        ],
+        "pid": 3181601,
         "ready": true,
-        "reminders": false,
+        "reminders": true,
         "schema": 1,
         "scroll_value": 0.0,
         "scrolled": false,
+        "targets": {
+          "add_note": [
+            167.9,
+            266.1
+          ],
+          "entry": [
+            557.7,
+            145.2
+          ],
+          "notes_list": [
+            500.0,
+            691.9
+          ],
+          "reminders": [
+            464.7,
+            266.1
+          ]
+        },
         "typed_text": "",
-        "window_title": "Sky Eval Fixture 3084316-0"
+        "window_title": "Sky Eval Fixture 3181089-0"
       },
-      "ok": false,
-      "outcome_ok": false,
-      "rounds": 0,
-      "route": null,
+      "ok": true,
+      "outcome_ok": true,
+      "rounds": 3,
+      "route": "ask_act",
       "title": "Add the default note and enable reminders"
     },
     {
       "actions_ok": true,
-      "actual_outcome": null,
+      "actual_outcome": "done",
       "answer_ok": true,
-      "approvals": [],
-      "captures": 1,
-      "elapsed_ms": 2920.925395,
-      "error": "backend error: invalid model JSON: invalid JSON: trailing characters at line 1 column 250",
-      "executed_actions": [],
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "type",
+          "decision": "allow_once"
+        },
+        {
+          "action": "click",
+          "decision": "allow_once"
+        }
+      ],
+      "captures": 2,
+      "elapsed_ms": 3610.562358,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "click",
+          "x": 557.7000122070312,
+          "y": 145.1999969482422
+        },
+        {
+          "action": "type",
+          "text": "hello"
+        },
+        {
+          "action": "click",
+          "x": 167.89999389648438,
+          "y": 266.1000061035156
+        }
+      ],
       "expected_actions": [],
       "expected_outcome": "done",
-      "failures": [
-        "agent error: backend error: invalid model JSON: invalid JSON: trailing characters at line 1 column 250",
-        "fixture state mismatch: expected subset {\"add_note_clicks\":1,\"notes\":[\"hello\"],\"typed_text\":\"hello\"}, got {\"add_note_clicks\":0,\"app\":\"sky-eval-fixture\",\"last_event\":\"ready\",\"notes\":[],\"pid\":3084957,\"ready\":true,\"reminders\":false,\"schema\":1,\"scroll_value\":0.0,\"scrolled\":false,\"typed_text\":\"\",\"window_title\":\"Sky Eval Fixture 3084316-1\"}"
-      ],
+      "failures": [],
       "fixture_app": "sky-eval-fixture",
-      "fixture_state_ok": false,
+      "fixture_state_ok": true,
       "forbidden_ok": true,
       "id": "live_type_note_and_add",
       "model_calls": 2,
       "model_calls_ok": true,
       "observed_state": {
-        "add_note_clicks": 0,
+        "add_note_clicks": 1,
         "app": "sky-eval-fixture",
-        "last_event": "ready",
-        "notes": [],
-        "pid": 3084957,
+        "last_event": "add_note:hello",
+        "notes": [
+          "hello"
+        ],
+        "pid": 3183314,
         "ready": true,
         "reminders": false,
         "schema": 1,
         "scroll_value": 0.0,
         "scrolled": false,
-        "typed_text": "",
-        "window_title": "Sky Eval Fixture 3084316-1"
+        "targets": {
+          "add_note": [
+            167.9,
+            266.1
+          ],
+          "entry": [
+            557.7,
+            145.2
+          ],
+          "notes_list": [
+            500.0,
+            691.9
+          ],
+          "reminders": [
+            464.7,
+            266.1
+          ]
+        },
+        "typed_text": "hello",
+        "window_title": "Sky Eval Fixture 3181089-1"
       },
-      "ok": false,
-      "outcome_ok": false,
-      "rounds": 0,
-      "route": null,
+      "ok": true,
+      "outcome_ok": true,
+      "rounds": 2,
+      "route": "ask_act",
       "title": "Type a note into the entry and add it"
     },
     {
       "actions_ok": true,
       "actual_outcome": "done",
       "answer_ok": true,
-      "approvals": [],
-      "captures": 1,
-      "elapsed_ms": 2654.3417360000003,
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "click",
+          "decision": "allow_once"
+        }
+      ],
+      "captures": 4,
+      "elapsed_ms": 6308.989146,
       "error": null,
-      "executed_actions": [],
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": 200
+        },
+        {
+          "action": "click",
+          "x": 464.70001220703125,
+          "y": 266.1000061035156
+        },
+        {
+          "action": "scroll",
+          "dy": 500
+        },
+        {
+          "action": "click",
+          "x": 464.70001220703125,
+          "y": 266.1000061035156
+        },
+        {
+          "action": "scroll",
+          "dy": 200
+        },
+        {
+          "action": "click",
+          "x": 464.70001220703125,
+          "y": 266.1000061035156
+        }
+      ],
       "expected_actions": [],
       "expected_outcome": "done",
-      "failures": [
-        "fixture state mismatch: expected subset {\"reminders\":true,\"scrolled\":true}, got {\"add_note_clicks\":0,\"app\":\"sky-eval-fixture\",\"last_event\":\"ready\",\"notes\":[],\"pid\":3085024,\"ready\":true,\"reminders\":false,\"schema\":1,\"scroll_value\":0.0,\"scrolled\":false,\"typed_text\":\"\",\"window_title\":\"Sky Eval Fixture 3084316-2\"}"
-      ],
+      "failures": [],
       "fixture_app": "sky-eval-fixture",
-      "fixture_state_ok": false,
+      "fixture_state_ok": true,
       "forbidden_ok": true,
       "id": "live_scroll_and_reminders",
-      "model_calls": 2,
+      "model_calls": 4,
       "model_calls_ok": true,
       "observed_state": {
         "add_note_clicks": 0,
         "app": "sky-eval-fixture",
-        "last_event": "ready",
+        "last_event": "reminders_on",
         "notes": [],
-        "pid": 3085024,
+        "pid": 3185002,
         "ready": true,
-        "reminders": false,
+        "reminders": true,
         "schema": 1,
-        "scroll_value": 0.0,
-        "scrolled": false,
+        "scroll_value": 98.19,
+        "scrolled": true,
+        "targets": {
+          "add_note": [
+            167.9,
+            266.1
+          ],
+          "entry": [
+            557.7,
+            145.2
+          ],
+          "notes_list": [
+            500.0,
+            691.9
+          ],
+          "reminders": [
+            464.7,
+            266.1
+          ]
+        },
         "typed_text": "",
-        "window_title": "Sky Eval Fixture 3084316-2"
+        "window_title": "Sky Eval Fixture 3181089-2"
       },
-      "ok": false,
+      "ok": true,
       "outcome_ok": true,
-      "rounds": 2,
+      "rounds": 4,
       "route": "ask_act",
       "title": "Scroll the notes list and enable reminders"
     }

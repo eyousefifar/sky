@@ -7,6 +7,7 @@ actions!(
     [
         Submit,
         Escape,
+        OpenSettings,
         HistoryPrev,
         HistoryNext,
         MoveLeft,

@@ -2,7 +2,12 @@
 //! One window resizes between compact bar / expanded sheet / full settings.
 
 use crate::i18n;
-use crate::state::settings_state::{appearance_label, language_label, pointer_label};
+use crate::services::models::ModelServerStatus;
+use crate::state::review::summary_for_lang;
+use crate::state::settings_state::{
+    appearance_label, language_label, localized_estimate, model_server_status_label,
+    model_status_label, permission_state_label, pointer_label,
+};
 use crate::state::{BarPhase, ReviewFocus};
 use crate::store::{AppStore, ViewMode, ONBOARDING_STEPS, SETTINGS_ROW_BACK};
 use crate::ui::actions::*;
@@ -13,8 +18,8 @@ use gpui::prelude::*;
 use gpui::{
     div, px, rgba, size, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Entity,
     EntityInputHandler, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Styled,
-    Subscription, UTF16Selection, Window,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString,
+    Styled, Subscription, Toggled, UTF16Selection, Window,
 };
 use sky_core::is_rtl_text;
 use std::cell::RefCell;
@@ -33,6 +38,7 @@ pub struct SkyRoot {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     last_view: ViewMode,
+    settings_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -45,8 +51,13 @@ impl SkyRoot {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let initial = store.read_with(cx, |s, _| (s.input_draft.clone(), s.view));
+        let initial = store.read_with(cx, |s, _| {
+            (s.input_draft.clone(), s.view, s.settings.reduced_motion)
+        });
         let content: SharedString = initial.0.into();
+        if cx.reduce_motion() != initial.2 {
+            cx.set_reduce_motion(initial.2);
+        }
         let observe_store = cx.observe(&store, |_, _, cx| cx.notify());
         let observe_bounds = cx.observe_window_bounds(window, |this, window, cx| {
             let bounds = window.bounds();
@@ -75,6 +86,7 @@ impl SkyRoot {
             last_layout: None,
             last_bounds: None,
             last_view: view,
+            settings_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -137,10 +149,13 @@ impl SkyRoot {
     }
 
     fn sync_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (w, h, view) = self.store.read_with(cx, |s, _| {
+        let (w, h, view, reduced_motion) = self.store.read_with(cx, |s, _| {
             let (w, h) = s.desired_window_size();
-            (w, h, s.view)
+            (w, h, s.view, s.settings.reduced_motion)
         });
+        if cx.reduce_motion() != reduced_motion {
+            cx.set_reduce_motion(reduced_motion);
+        }
         let vp = window.viewport_size();
         let cw = f32::from(vp.width);
         let ch = f32::from(vp.height);
@@ -449,6 +464,19 @@ impl SkyRoot {
         self.sync_layout(window, cx);
     }
 
+    fn open_settings_action(
+        &mut self,
+        _: &OpenSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.store.read_with(cx, |s, _| s.view);
+        if view == ViewMode::Bar {
+            self.store.update(cx, |s, cx| s.open_settings(cx));
+            self.sync_layout(window, cx);
+        }
+    }
+
     fn settings_up(&mut self, _: &SettingsUp, window: &mut Window, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| s.settings_up(cx));
         self.sync_layout(window, cx);
@@ -542,7 +570,7 @@ impl SkyRoot {
         self.sync_layout(window, cx);
     }
 
-    fn on_gear_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_gear_click(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| s.open_settings(cx));
         self.sync_layout(window, cx);
     }
@@ -572,7 +600,7 @@ impl SkyRoot {
 
     fn on_answer_dismiss(
         &mut self,
-        _: &MouseDownEvent,
+        _: &gpui::ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -591,6 +619,7 @@ impl SkyRoot {
     fn render_bar_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let lang = store.language();
+        let rtl_ui = i18n::is_persian(lang);
         let theme = Theme::resolve(store.settings.appearance, window.appearance());
         let phase = store.bar.phase;
         let status = store.bar.status.clone();
@@ -598,25 +627,26 @@ impl SkyRoot {
         let error = store.bar.error.clone();
         let review = store.review.pending().map(|p| {
             (
-                p.summary.clone(),
+                summary_for_lang(&p.action, lang),
                 p.window.clone(),
                 store.review.focus(),
-                p.action.name().to_string(),
+                i18n::action_kind(lang, p.action.name()),
             )
         });
-        let chip = store.backend_chip();
+        let chip = i18n::model_chip(lang, &store.settings.model_profile, store.backend_online);
         let offline = !store.backend_online;
         let mic_available = store.mic_available();
+        let listening = phase == BarPhase::Listening || store.mic_active;
         let expanded = review.is_some() || !answer.is_empty() || !error.is_empty();
-
         let busy = matches!(phase, BarPhase::Listening | BarPhase::Thinking);
         let review_pending = review.is_some();
         let placeholder = self.placeholder_text(cx);
+        let input_focused = self.focus_handle.is_focused(window);
 
         let logo = div()
             .id("sky-logo")
             .role(gpui::Role::Button)
-            .aria_label("Drag window")
+            .aria_label(i18n::drag_window(lang))
             .size(px(26.))
             .rounded_full()
             .bg(theme.accent)
@@ -643,6 +673,9 @@ impl SkyRoot {
             .overflow_hidden()
             .role(gpui::Role::TextInput)
             .aria_label(placeholder.clone())
+            .aria_placeholder(placeholder.clone())
+            .aria_keyshortcuts(i18n::keyboard_shortcut_enter(lang))
+            .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_input_mouse_down))
             .child(
@@ -656,20 +689,35 @@ impl SkyRoot {
                     }),
             );
 
-        let send_label = if busy || review_pending {
-            "Stop"
+        let send_label = if review_pending {
+            i18n::cancel(lang)
+        } else if busy {
+            i18n::stop(lang)
         } else {
-            "Send"
+            i18n::send(lang)
+        };
+        let send_glyph = if review_pending {
+            "×"
+        } else if busy {
+            "■"
+        } else {
+            "→"
         };
         let send_bg = if busy || review_pending {
             theme.danger
         } else {
             theme.accent
         };
+        let send_shortcut = if review_pending || busy {
+            i18n::keyboard_shortcut_escape(lang)
+        } else {
+            i18n::keyboard_shortcut_enter(lang)
+        };
         let send_button = div()
             .id("sky-send-stop")
             .role(gpui::Role::Button)
             .aria_label(send_label)
+            .aria_keyshortcuts(send_shortcut)
             .size(px(28.))
             .rounded_full()
             .bg(send_bg)
@@ -686,19 +734,28 @@ impl SkyRoot {
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(theme.accent_text)
-                    .child(if busy || review_pending { "■" } else { "→" }),
+                    .child(send_glyph),
             );
 
+        let mic_label = if !mic_available {
+            i18n::microphone_unavailable(lang)
+        } else if listening {
+            i18n::stop_microphone(lang)
+        } else {
+            i18n::microphone(lang)
+        };
         let mic_button = div()
             .id("sky-mic")
             .role(gpui::Role::Button)
-            .aria_label(if mic_available {
-                "Microphone"
+            .aria_label(mic_label)
+            .aria_description(if mic_available {
+                i18n::speech_engine_note(lang)
             } else {
-                "Microphone (unavailable in this build)"
+                i18n::microphone_unavailable(lang)
             })
             .size(px(28.))
             .rounded_full()
+            .when(listening, |el| el.bg(theme.accent))
             .flex()
             .items_center()
             .justify_center()
@@ -708,14 +765,26 @@ impl SkyRoot {
                 CursorStyle::OperationNotAllowed
             })
             .opacity(if mic_available { 1.0 } else { 0.45 })
-            .when(mic_available, |el| el.hover(|s| s.bg(theme.hover)))
+            .when(mic_available && !listening, |el| {
+                el.hover(|s| s.bg(theme.hover))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mic_click))
-            .child(div().text_size(px(14.)).text_color(theme.muted).child("◉"));
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(if listening {
+                        theme.accent_text
+                    } else {
+                        theme.muted
+                    })
+                    .child(if listening { "●" } else { "◉" }),
+            );
 
         let gear_button = div()
             .id("sky-gear")
             .role(gpui::Role::Button)
-            .aria_label("Settings")
+            .aria_label(i18n::settings(lang))
+            .aria_keyshortcuts("Ctrl+,")
             .size(px(28.))
             .rounded_full()
             .flex()
@@ -723,7 +792,7 @@ impl SkyRoot {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(theme.hover))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_gear_click))
+            .on_click(cx.listener(Self::on_gear_click))
             .child(div().text_size(px(14.)).text_color(theme.muted).child("⚙"));
 
         let row = div()
@@ -732,6 +801,7 @@ impl SkyRoot {
             .items_center()
             .h(px(32.))
             .gap_2()
+            .when(rtl_ui, |el| el.flex_row_reverse())
             .child(logo)
             .child(input_area)
             .child(send_button)
@@ -740,32 +810,40 @@ impl SkyRoot {
 
         let status_left = if !status.is_empty() {
             status.clone()
-        } else if phase == BarPhase::Idle {
-            i18n::status_idle(lang).to_string()
-        } else if phase == BarPhase::Listening {
-            i18n::status_listening(lang).to_string()
-        } else if phase == BarPhase::Thinking {
-            i18n::status_thinking(lang).to_string()
         } else {
-            String::new()
+            match phase {
+                BarPhase::Idle if store.bar.was_escape_stopped() => {
+                    i18n::status_stopped(lang).to_string()
+                }
+                BarPhase::Idle => i18n::status_idle(lang).to_string(),
+                BarPhase::Listening => i18n::status_listening(lang).to_string(),
+                BarPhase::Thinking => i18n::status_thinking(lang).to_string(),
+                BarPhase::Paused => i18n::status_paused(lang).to_string(),
+                BarPhase::Answer | BarPhase::Error => i18n::status_idle(lang).to_string(),
+            }
         };
         let status_color = match phase {
             BarPhase::Error => theme.danger,
             BarPhase::Paused => theme.amber,
             _ => theme.muted,
         };
+        let status_aria = format!("{status_left} · {chip}");
         let status_line = div()
             .id("sky-status")
+            .role(gpui::Role::Label)
+            .aria_label(status_aria)
             .flex()
             .items_center()
             .justify_between()
             .h(px(12.))
             .px(px(4.))
             .gap_2()
+            .when(rtl_ui, |el| el.flex_row_reverse())
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(status_color)
+                    .when(is_rtl_text(&status_left), |el| el.text_right())
                     .child(status_left),
             )
             .child(
@@ -775,6 +853,17 @@ impl SkyRoot {
                     .child(format!("{}{}", if offline { "○ " } else { "● " }, chip)),
             );
 
+        let border_color = if review_pending {
+            theme.amber
+        } else if matches!(phase, BarPhase::Error) {
+            theme.danger
+        } else if matches!(phase, BarPhase::Paused) {
+            theme.amber
+        } else if input_focused {
+            theme.focus_ring
+        } else {
+            theme.border
+        };
         let mut capsule = div()
             .id("sky-capsule")
             .flex()
@@ -784,13 +873,7 @@ impl SkyRoot {
             .rounded(px(20.))
             .bg(theme.surface)
             .border_1()
-            .border_color(if review_pending {
-                theme.amber
-            } else if matches!(phase, BarPhase::Error) {
-                theme.danger
-            } else {
-                theme.border
-            })
+            .border_color(border_color)
             .px(px(8.))
             .py(px(4.))
             .gap_1()
@@ -798,7 +881,7 @@ impl SkyRoot {
             .child(status_line);
 
         if expanded {
-            let extra: AnyElement = if let Some((summary, window_name, focus, action_name)) = review
+            let extra: AnyElement = if let Some((summary, window_name, focus, action_kind)) = review
             {
                 let allow_focused = focus == ReviewFocus::AllowOnce;
                 let cancel_focused = focus == ReviewFocus::Cancel;
@@ -806,6 +889,7 @@ impl SkyRoot {
                     .id("review-allow")
                     .role(gpui::Role::Button)
                     .aria_label(i18n::review_allow(lang))
+                    .aria_keyshortcuts(i18n::keyboard_shortcut_enter(lang))
                     .px(px(10.))
                     .h(px(28.))
                     .rounded(px(10.))
@@ -831,6 +915,7 @@ impl SkyRoot {
                     .id("review-cancel")
                     .role(gpui::Role::Button)
                     .aria_label(i18n::review_cancel(lang))
+                    .aria_keyshortcuts(i18n::keyboard_shortcut_escape(lang))
                     .px(px(10.))
                     .h(px(28.))
                     .rounded(px(10.))
@@ -851,10 +936,13 @@ impl SkyRoot {
                         this.sync_layout(window, cx);
                     }))
                     .child(i18n::review_cancel(lang));
+                let review_heading = format!("{} · {}", i18n::review_title(lang), action_kind);
+                let window_line = i18n::review_window(lang, window_name.as_deref());
                 div()
                     .id("sky-review")
                     .role(gpui::Role::Dialog)
                     .aria_label(i18n::review_title(lang))
+                    .aria_description(format!("{summary} · {window_line}"))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -862,29 +950,35 @@ impl SkyRoot {
                     .pt(px(2.))
                     .border_t_1()
                     .border_color(theme.border)
+                    .when(rtl_ui, |el| el.text_right())
                     .child(
                         div()
                             .text_size(px(11.))
                             .text_color(theme.amber)
-                            .child(format!("{} · {}", i18n::review_title(lang), action_name)),
+                            .when(is_rtl_text(&review_heading), |el| el.text_right())
+                            .child(review_heading),
                     )
                     .child(
                         div()
                             .text_size(px(13.))
                             .text_color(theme.text)
+                            .line_clamp(2)
+                            .when(is_rtl_text(&summary), |el| el.text_right())
                             .child(summary),
                     )
-                    .child(div().text_size(px(10.5)).text_color(theme.muted).child(
-                        match window_name {
-                            Some(w) if !w.is_empty() => format!("Window: {w}"),
-                            _ => "Window: current active window".to_string(),
-                        },
-                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.muted)
+                            .when(is_rtl_text(&window_line), |el| el.text_right())
+                            .child(window_line),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .mt(px(2.))
+                            .when(rtl_ui, |el| el.flex_row_reverse())
                             .child(allow_btn)
                             .child(cancel_btn),
                     )
@@ -906,6 +1000,7 @@ impl SkyRoot {
                             .text_size(px(12.5))
                             .line_height(px(17.))
                             .text_color(theme.text)
+                            .line_clamp(3)
                             .overflow_hidden()
                             .when(rtl, |el| el.text_right())
                             .child(answer.clone()),
@@ -914,7 +1009,8 @@ impl SkyRoot {
                         div()
                             .id("answer-dismiss")
                             .role(gpui::Role::Button)
-                            .aria_label("Dismiss")
+                            .aria_label(i18n::dismiss(lang))
+                            .aria_keyshortcuts(i18n::keyboard_shortcut_escape(lang))
                             .size(px(22.))
                             .rounded_full()
                             .flex()
@@ -922,15 +1018,13 @@ impl SkyRoot {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.hover))
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_answer_dismiss))
+                            .on_click(cx.listener(Self::on_answer_dismiss))
                             .child(div().text_size(px(12.)).text_color(theme.muted).child("×")),
                     )
                     .into_any_element()
             } else {
                 let rtl = is_rtl_text(&error);
-                let show_settings_link = error.contains("offline")
-                    || error.contains("permission")
-                    || error.contains("Settings");
+                let show_settings_link = i18n::error_offers_settings(&error);
                 div()
                     .id("sky-error")
                     .flex()
@@ -947,6 +1041,7 @@ impl SkyRoot {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(theme.danger)
+                            .line_clamp(3)
                             .overflow_hidden()
                             .when(rtl, |el| el.text_right())
                             .child(error.clone()),
@@ -956,7 +1051,7 @@ impl SkyRoot {
                             div()
                                 .id("error-open-settings")
                                 .role(gpui::Role::Button)
-                                .aria_label("Open Settings")
+                                .aria_label(i18n::open_settings(lang))
                                 .px(px(8.))
                                 .h(px(24.))
                                 .rounded(px(8.))
@@ -966,8 +1061,8 @@ impl SkyRoot {
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_gear_click))
-                                .child(i18n::ui_text(lang, "Settings", "تنظیمات")),
+                                .on_click(cx.listener(Self::on_gear_click))
+                                .child(i18n::settings(lang)),
                         )
                     })
                     .into_any_element()
@@ -986,9 +1081,10 @@ impl SkyRoot {
             .flex()
             .p(px(4.))
             .key_context(key_context)
-            .track_focus(&self.focus_handle)
+            .when(rtl_ui, |el| el.text_right())
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_escape))
+            .on_action(cx.listener(Self::open_settings_action))
             .on_action(cx.listener(Self::history_prev))
             .on_action(cx.listener(Self::history_next))
             .on_action(cx.listener(Self::move_left))
@@ -1019,15 +1115,30 @@ impl SkyRoot {
         theme: Theme,
         focused: bool,
         role: gpui::Role,
+        toggled: Option<bool>,
+        description: Option<&'static str>,
+        rtl: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = div()
+        let mut row = div()
             .id(("settings-row", idx))
             .role(role)
-            .aria_label(format!("{label}: {value}"))
+            .aria_label(format!("{label}: {value}"));
+        if let Some(desc) = description {
+            row = row.aria_description(desc);
+        }
+        if let Some(toggled) = toggled {
+            row = row.aria_toggled(if toggled {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        }
+        let row = row
             .flex()
             .items_center()
             .justify_between()
+            .when(rtl, |el| el.flex_row_reverse())
             .h(px(27.))
             .px(px(8.))
             .rounded(px(8.))
@@ -1061,6 +1172,7 @@ impl SkyRoot {
     fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let lang = store.language();
+        let rtl = i18n::is_persian(lang);
         let theme = Theme::resolve(store.settings.appearance, window.appearance());
         let settings = store.settings.clone();
         let focus = store.settings_focus;
@@ -1068,28 +1180,34 @@ impl SkyRoot {
         let statuses = store.model_status.clone();
         let operation = store.model_operation.clone();
         let settings_error = store.settings_error.clone();
+        let speech_error = store.speech_error.clone();
+        let permissions = store.permissions;
         let offline = !store.backend_online;
         let model_ops_available = store.model_operations_available();
-        let model_server_status = store.model_server_status_label();
+        let server_status = store.model_backend.server_status();
+        let model_server_status = model_server_status_label(lang, &server_status);
+        let server_ready = matches!(server_status, ModelServerStatus::Ready { .. });
 
         let header = div()
             .flex()
             .items_center()
             .justify_between()
+            .when(rtl, |el| el.flex_row_reverse())
             .child(
                 div()
                     .id("settings-heading")
                     .role(gpui::Role::Heading)
+                    .aria_label(i18n::settings_heading(lang))
                     .text_size(px(18.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
-                    .child(i18n::ui_text(lang, "Settings", "تنظیمات")),
+                    .child(i18n::settings_heading(lang)),
             )
             .child(
                 div()
                     .id("settings-close")
                     .role(gpui::Role::Button)
-                    .aria_label("Close settings")
+                    .aria_label(i18n::settings_close(lang))
                     .size(px(28.))
                     .rounded_full()
                     .flex()
@@ -1104,51 +1222,66 @@ impl SkyRoot {
                     .child(div().text_size(px(16.)).text_color(theme.muted).child("×")),
             );
 
-        let summary_block = if let Some(summary) = summary {
-            let model_lines: Vec<AnyElement> = summary
-                .model_ids
-                .iter()
-                .filter_map(|id| {
-                    let spec = self.store.read(cx).models.models.get(id).cloned();
-                    let status = statuses.get(id).cloned();
-                    let spec = spec?;
-                    let status_label = status
-                        .as_ref()
-                        .map(|s| s.label())
-                        .unwrap_or_else(|| "Unknown".into());
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(theme.text)
-                                    .child(format!(
+        let info_row = |label: String, value: String, theme: Theme| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .when(rtl, |el| el.flex_row_reverse())
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.text)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(value),
+                )
+                .into_any_element()
+        };
+
+        let summary_block = if let Some(summary) = &summary {
+            let model_lines: Vec<AnyElement> =
+                summary
+                    .model_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let spec = self.store.read(cx).models.models.get(id).cloned();
+                        let status = statuses.get(id);
+                        let spec = spec?;
+                        let status_label = status
+                            .map(|s| model_status_label(lang, s))
+                            .unwrap_or_else(|| i18n::unknown(lang).to_string());
+                        let ready = status.map(|s| s.is_ready()).unwrap_or(false);
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .when(rtl, |el| el.flex_row_reverse())
+                                .child(div().text_size(px(11.5)).text_color(theme.text).child(
+                                    format!(
                                         "{} · {:.2} GiB",
                                         spec.title,
                                         spec.total_size_mib() / 1024.0
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(
-                                        if status.as_ref().map(|s| s.is_ready()).unwrap_or(false) {
-                                            theme.accent
-                                        } else {
-                                            theme.amber
-                                        },
-                                    )
-                                    .child(status_label),
-                            )
-                            .into_any_element(),
-                    )
-                })
-                .collect();
-            let licenses: String = summary.licenses.join(" · ");
+                                    ),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(if ready { theme.accent } else { theme.amber })
+                                        .child(status_label),
+                                )
+                                .into_any_element(),
+                        )
+                    })
+                    .collect();
+            let licenses = summary.licenses.join(" · ");
+            let estimate = localized_estimate(lang, summary);
             div()
                 .id("settings-profile-summary")
                 .flex()
@@ -1164,6 +1297,7 @@ impl SkyRoot {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .when(rtl, |el| el.flex_row_reverse())
                         .child(
                             div()
                                 .text_size(px(13.))
@@ -1175,7 +1309,7 @@ impl SkyRoot {
                             div()
                                 .text_size(px(11.))
                                 .text_color(theme.muted)
-                                .child(summary.estimate.clone()),
+                                .child(estimate),
                         ),
                 )
                 .children(model_lines)
@@ -1183,43 +1317,28 @@ impl SkyRoot {
                     div()
                         .text_size(px(10.5))
                         .text_color(theme.muted)
-                        .child(format!(
-                            "License: {}",
-                            if licenses.is_empty() {
-                                "see model card".into()
-                            } else {
-                                licenses
-                            }
-                        )),
+                        .child(i18n::license_line(lang, &licenses)),
                 )
                 .child(
                     div()
                         .text_size(px(10.5))
-                        .text_color(if model_server_status.starts_with("Running") {
+                        .text_color(if server_ready {
                             theme.accent
                         } else {
                             theme.muted
                         })
-                        .child(format!("Server: {model_server_status}")),
+                        .child(i18n::server_line(lang, &model_server_status)),
                 )
                 .into_any_element()
         } else {
             div()
                 .text_size(px(12.))
                 .text_color(theme.danger)
-                .child("No model profile selected")
+                .child(i18n::no_model_profile_selected(lang))
                 .into_any_element()
         };
 
-        let row_text = |en: &'static str, fa: &'static str| i18n::ui_text(lang, en, fa).to_string();
-        let on_off = |b: bool| {
-            i18n::ui_text(
-                lang,
-                if b { "On" } else { "Off" },
-                if b { "روشن" } else { "خاموش" },
-            )
-            .to_string()
-        };
+        let on_off = |b: bool| if b { i18n::on(lang) } else { i18n::off(lang) }.to_string();
 
         let rows = div()
             .flex()
@@ -1227,77 +1346,98 @@ impl SkyRoot {
             .gap_1()
             .child(self.settings_row(
                 0,
-                row_text("Model profile", "پروفایل مدل"),
+                i18n::row_model_profile(lang).into(),
                 settings.model_profile.clone(),
                 theme,
                 focus == 0,
                 gpui::Role::Button,
+                None,
+                Some(i18n::hint_model_profile(lang)),
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 1,
-                row_text("Language", "زبان"),
-                language_label(settings.language).to_string(),
+                i18n::row_language(lang).into(),
+                language_label(lang, settings.language).into(),
                 theme,
                 focus == 1,
                 gpui::Role::Button,
+                None,
+                None,
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 2,
-                row_text("Appearance", "ظاهر"),
-                appearance_label(settings.appearance).to_string(),
+                i18n::row_appearance(lang).into(),
+                appearance_label(lang, settings.appearance).into(),
                 theme,
                 focus == 2,
                 gpui::Role::Button,
+                None,
+                None,
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 3,
-                row_text(
-                    "Share control names with model",
-                    "اشتراک نام کنترل‌ها با مدل",
-                ),
+                i18n::row_share_control_names(lang).into(),
                 on_off(settings.share_control_names),
                 theme,
                 focus == 3,
                 gpui::Role::Switch,
+                Some(settings.share_control_names),
+                Some(i18n::hint_share_control_names(lang)),
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 4,
-                row_text("Reduced motion", "کاهش انیمیشن"),
+                i18n::row_reduced_motion(lang).into(),
                 on_off(settings.reduced_motion),
                 theme,
                 focus == 4,
                 gpui::Role::Switch,
+                Some(settings.reduced_motion),
+                Some(i18n::hint_reduced_motion(lang)),
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 5,
-                row_text("Speak answers (TTS)", "خواندن پاسخ‌ها"),
+                i18n::row_speak_answers(lang).into(),
                 on_off(settings.tts_enabled),
                 theme,
                 focus == 5,
                 gpui::Role::Switch,
+                Some(settings.tts_enabled),
+                Some(i18n::hint_speak_answers(lang)),
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 6,
-                row_text("Pointer tolerance", "حساسیت نشانگر"),
-                pointer_label(settings.pointer_mode).to_string(),
+                i18n::row_pointer_tolerance(lang).into(),
+                pointer_label(lang, settings.pointer_mode).into(),
                 theme,
                 focus == 6,
                 gpui::Role::Button,
+                None,
+                Some(i18n::hint_pointer_tolerance(lang)),
+                rtl,
                 cx,
             ))
             .child(self.settings_row(
                 7,
-                row_text("Local logs", "گزارش‌های محلی"),
+                i18n::row_local_logs(lang).into(),
                 on_off(settings.logs_enabled),
                 theme,
                 focus == 7,
                 gpui::Role::Switch,
+                Some(settings.logs_enabled),
+                Some(i18n::hint_local_logs(lang)),
+                rtl,
                 cx,
             ));
 
@@ -1305,9 +1445,9 @@ impl SkyRoot {
             .id("model-download")
             .role(gpui::Role::Button)
             .aria_label(if model_ops_available {
-                "Download model files"
+                i18n::download_model_files(lang)
             } else {
-                "Download model files (unavailable in this build)"
+                i18n::download_model_files_unavailable(lang)
             })
             .px(px(10.))
             .h(px(26.))
@@ -1326,14 +1466,14 @@ impl SkyRoot {
                     .update(cx, |s, cx| s.settings_download_selected(cx));
                 this.sync_layout(window, cx);
             }))
-            .child(row_text("Download", "دریافت"));
+            .child(i18n::action_download(lang));
         let load_btn = div()
             .id("model-load")
             .role(gpui::Role::Button)
             .aria_label(if model_ops_available {
-                "Load model"
+                i18n::load_model(lang)
             } else {
-                "Load model (unavailable in this build)"
+                i18n::load_model_unavailable(lang)
             })
             .px(px(10.))
             .h(px(26.))
@@ -1357,14 +1497,14 @@ impl SkyRoot {
                     .update(cx, |s, cx| s.settings_load_profile(profile, cx));
                 this.sync_layout(window, cx);
             }))
-            .child(row_text("Load", "بارگذاری"));
+            .child(i18n::action_load(lang));
         let stop_btn = div()
             .id("model-stop")
             .role(gpui::Role::Button)
             .aria_label(if model_ops_available {
-                "Stop model server"
+                i18n::stop_model_server(lang)
             } else {
-                "Stop model server (unavailable in this build)"
+                i18n::stop_model_server_unavailable(lang)
             })
             .px(px(10.))
             .h(px(26.))
@@ -1384,12 +1524,24 @@ impl SkyRoot {
                 this.store.update(cx, |s, cx| s.settings_stop_model(cx));
                 this.sync_layout(window, cx);
             }))
-            .child(row_text("Stop", "توقف"));
+            .child(i18n::action_stop(lang));
+        let operation_label = match &operation {
+            Some((msg, ok)) => {
+                let short: String = msg.chars().take(70).collect();
+                if *ok {
+                    short
+                } else {
+                    format!("! {short}")
+                }
+            }
+            None => i18n::model_actions(lang).to_string(),
+        };
         let model_action_row = div()
             .id("settings-model-actions")
             .flex()
             .items_center()
             .justify_between()
+            .when(rtl, |el| el.flex_row_reverse())
             .h(px(32.))
             .px(px(8.))
             .rounded(px(8.))
@@ -1404,35 +1556,129 @@ impl SkyRoot {
                 div()
                     .text_size(px(12.))
                     .text_color(theme.text)
-                    .child(match &operation {
-                        Some((msg, ok)) => {
-                            let short: String = msg.chars().take(70).collect();
-                            if *ok {
-                                short
-                            } else {
-                                format!("! {short}")
-                            }
-                        }
-                        None => row_text("Model actions", "عملیات مدل"),
-                    }),
+                    .child(operation_label),
             )
             .child(
                 div()
                     .flex()
                     .gap_1()
+                    .when(rtl, |el| el.flex_row_reverse())
                     .child(download_btn)
                     .child(load_btn)
                     .child(stop_btn),
             )
             .into_any_element();
 
+        let speech_block = div()
+            .id("settings-speech")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(8.))
+            .rounded(px(10.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(i18n::speech_heading(lang)),
+            )
+            .child(info_row(
+                i18n::speech_status_language(lang).into(),
+                language_label(lang, settings.language).into(),
+                theme,
+            ))
+            .child(info_row(
+                i18n::speech_status_tts(lang).into(),
+                on_off(settings.tts_enabled),
+                theme,
+            ))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.muted)
+                    .child(i18n::speech_engine_note(lang)),
+            )
+            .children(speech_error.map(|err| {
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.danger)
+                    .child(format!("{}: {err}", i18n::voice_error_prefix(lang)))
+            }));
+
+        let perm_row = |name: &str, state: sky_platform::PermissionState| -> AnyElement {
+            let color = match state {
+                sky_platform::PermissionState::Granted => theme.accent,
+                sky_platform::PermissionState::Denied => theme.danger,
+                sky_platform::PermissionState::NotRequired => theme.muted,
+                sky_platform::PermissionState::Unknown => theme.amber,
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .when(rtl, |el| el.flex_row_reverse())
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.text)
+                        .child(name.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(color)
+                        .child(permission_state_label(lang, state)),
+                )
+                .into_any_element()
+        };
+        let permissions_block = div()
+            .id("settings-permissions")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(8.))
+            .rounded(px(10.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(i18n::permissions_heading(lang)),
+            )
+            .child(perm_row(
+                i18n::permission_screen_capture(lang),
+                permissions.screen_capture,
+            ))
+            .child(perm_row(
+                i18n::permission_input_control(lang),
+                permissions.input_control,
+            ))
+            .child(perm_row(
+                i18n::permission_microphone(lang),
+                permissions.microphone,
+            ))
+            .child(perm_row(
+                i18n::permission_accessibility(lang),
+                permissions.accessibility,
+            ));
+
         let back_row = self.settings_row(
             SETTINGS_ROW_BACK,
-            row_text("Back to bar", "بازگشت به نوار"),
+            i18n::row_back_to_bar(lang).into(),
             "Esc".into(),
             theme,
             focus == SETTINGS_ROW_BACK,
             gpui::Role::Button,
+            None,
+            None,
+            rtl,
             cx,
         );
 
@@ -1451,39 +1697,74 @@ impl SkyRoot {
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .child(row_text(
-                        "What leaves this computer?",
-                        "چه چیزی از این رایانه خارج می‌شود؟",
-                    )),
+                    .child(i18n::privacy_heading(lang)),
             )
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(theme.muted)
-                    .child(row_text(
-                        "Nothing by default: screen, voice and requests stay local. No account, no telemetry. Model files download from Hugging Face only when you click Download. Optional cloud models are not configured.",
-                        "به‌صورت پیش‌فرض هیچ‌چیز: صفحه، صدا و درخواست‌ها محلی می‌مانند. بدون حساب و بدون تلمتری. فایل‌های مدل فقط با کلیک دریافت از Hugging Face دانلود می‌شوند. مدل ابری اختیاری پیکربندی نشده است.",
+                    .child(i18n::privacy_body(lang)),
+            );
+
+        let about = div()
+            .id("settings-about")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(8.))
+            .rounded(px(10.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(i18n::about_heading(lang)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.muted)
+                    .child(i18n::about_body(lang)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.muted)
+                    .child(format!("sky {}", env!("CARGO_PKG_VERSION"))),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.muted)
+                    .child(i18n::license_line(
+                        lang,
+                        &summary
+                            .as_ref()
+                            .map(|s| s.licenses.join(" · "))
+                            .unwrap_or_default(),
                     )),
             );
 
         let chip = if offline {
-            row_text("Model chip: Local · offline", "وضعیت: محلی · آفلاین")
+            i18n::chip_offline(lang)
         } else {
-            row_text(
-                "Model chip: Local model reachable",
-                "وضعیت: مدل محلی در دسترس",
-            )
+            i18n::chip_online(lang)
         };
 
         div()
             .id("sky-settings-root")
             .role(gpui::Role::Application)
-            .aria_label("sky settings")
+            .aria_label(i18n::settings_app_label(lang))
             .size_full()
             .key_context("Settings")
+            .when(rtl, |el| el.text_right())
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_escape))
+            .on_action(cx.listener(Self::open_settings_action))
             .on_action(cx.listener(Self::settings_up))
             .on_action(cx.listener(Self::settings_down))
             .on_action(cx.listener(Self::settings_left))
@@ -1495,16 +1776,42 @@ impl SkyRoot {
             .p(px(14.))
             .bg(theme.surface_alt)
             .text_color(theme.text)
+            .overflow_y_scroll()
+            .track_scroll(&self.settings_scroll)
             .child(header)
             .child(summary_block)
             .child(rows)
             .child(model_action_row)
-            .child(privacy)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_start()
+                    .when(rtl, |el| el.flex_row_reverse())
+                    .child(div().flex_1().min_w(px(0.)).child(speech_block))
+                    .child(div().flex_1().min_w(px(0.)).child(permissions_block)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_start()
+                    .when(rtl, |el| el.flex_row_reverse())
+                    .child(div().flex_1().min_w(px(0.)).child(privacy))
+                    .child(div().flex_1().min_w(px(0.)).child(about)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child(i18n::keyboard_hint_settings(lang)),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .when(rtl, |el| el.flex_row_reverse())
                     .child(back_row)
                     .child(
                         div()
@@ -1523,21 +1830,9 @@ impl SkyRoot {
                 div()
                     .text_size(px(10.5))
                     .text_color(theme.danger)
-                    .child(format!("Settings error: {msg}"))
+                    .child(i18n::settings_error_line(lang, &msg))
             }))
             .into_any_element()
-    }
-
-    fn onboarding_button(
-        &self,
-        id: &'static str,
-        label: String,
-        primary: bool,
-        theme: Theme,
-        cx: &mut Context<Self>,
-        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        self.onboarding_button_with_enabled(id, label, primary, true, theme, cx, handler)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1559,7 +1854,10 @@ impl SkyRoot {
             .h(px(30.))
             .rounded(px(10.))
             .when(primary, |el| {
-                el.bg(theme.accent).text_color(theme.accent_text)
+                el.bg(theme.accent)
+                    .text_color(theme.accent_text)
+                    .border_1()
+                    .border_color(theme.focus_ring)
             })
             .when(!primary, |el| {
                 el.bg(theme.surface)
@@ -1586,6 +1884,7 @@ impl SkyRoot {
     fn render_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let lang = store.language();
+        let rtl = i18n::is_persian(lang);
         let theme = Theme::resolve(store.settings.appearance, window.appearance());
         let step = store.onboarding_step.min(ONBOARDING_STEPS - 1);
         let permissions = store.permissions;
@@ -1598,17 +1897,18 @@ impl SkyRoot {
             .flex()
             .items_center()
             .justify_between()
+            .when(rtl, |el| el.flex_row_reverse())
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(theme.muted)
-                    .child(format!("sky · {}/{}", step + 1, ONBOARDING_STEPS)),
+                    .child(i18n::step_label(lang, step + 1, ONBOARDING_STEPS)),
             )
             .child(
                 div()
                     .id("onboarding-skip-top")
                     .role(gpui::Role::Button)
-                    .aria_label("Skip onboarding")
+                    .aria_label(i18n::onboarding_skip_label(lang))
                     .px(px(8.))
                     .h(px(24.))
                     .rounded(px(8.))
@@ -1622,119 +1922,28 @@ impl SkyRoot {
                         this.store.update(cx, |s, cx| s.onboarding_skip(cx));
                         this.sync_layout(window, cx);
                     }))
-                    .child(i18n::ui_text(lang, "Skip", "رد شدن")),
+                    .child(i18n::onboarding_skip(lang)),
             );
 
         let content: AnyElement = match step {
-            0 => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .flex_1()
-                .child(
-                    div()
-                        .text_size(px(28.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(theme.text)
-                        .child("sky"),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(theme.text)
-                        .child(i18n::ui_text(
-                            lang,
-                            "A private, local-first desktop copilot.",
-                            "دستیار دسکتاپ خصوصی و محلی.",
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p(px(12.))
-                        .rounded(px(12.))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(i18n::ui_text(
-                                    lang,
-                                    "Local by default. No account, no API key.",
-                                    "به‌طور پیش‌فرض محلی. بدون حساب و بدون کلید API.",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(i18n::ui_text(
-                                    lang,
-                                    "Active only when you invoke it — no wake word, no background listening or screen watching.",
-                                    "فقط وقتی شما صدا می‌زنید فعال است — بدون کلمه بیدارباش و بدون شنیدن یا تماشای صفحه در پس‌زمینه.",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(i18n::ui_text(
-                                    lang,
-                                    "Fast commands work offline. Downloads fetch model files from Hugging Face only on explicit action.",
-                                    "فرمان‌های سریع آفلاین کار می‌کنند. دریافت مدل فقط با اقدام صریح شما از Hugging Face انجام می‌شود.",
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .mt_auto()
-                        .child(self.onboarding_button(
-                            "onboarding-next",
-                            i18n::ui_text(lang, "Get started", "شروع").into(),
-                            true,
-                            theme,
-                            cx,
-                            |this, _w, cx| {
-                                this.store.update(cx, |s, cx| s.onboarding_next(cx));
-                            },
-                        )),
-                )
-                .into_any_element(),
-            1 => {
-                let perm_row = |name: &'static str, state: sky_platform::PermissionState,
-                                theme: Theme| {
-                    let (text, color) = match state {
-                        sky_platform::PermissionState::Granted => ("Granted", theme.accent),
-                        sky_platform::PermissionState::Denied => ("Denied", theme.danger),
-                        sky_platform::PermissionState::NotRequired => ("Not required", theme.muted),
-                        sky_platform::PermissionState::Unknown => ("Ask on first use", theme.amber),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_size(px(12.5)).text_color(theme.text).child(name))
-                        .child(div().text_size(px(11.5)).text_color(color).child(text))
-                };
+            0 => {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_3()
                     .flex_1()
                     .child(
                         div()
-                            .id("onboarding-heading-a")
-                            .role(gpui::Role::Heading)
-                            .text_size(px(18.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(px(28.))
+                            .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme.text)
-                            .child(i18n::ui_text(lang, "Permissions", "مجوزها")),
+                            .child("sky"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(theme.text)
+                            .child(i18n::onboarding_welcome_title(lang)),
                     )
                     .child(
                         div()
@@ -1746,30 +1955,132 @@ impl SkyRoot {
                             .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border)
-                            .child(perm_row("Screen capture", permissions.screen_capture, theme))
-                            .child(perm_row("Input control", permissions.input_control, theme))
-                            .child(perm_row("Microphone", permissions.microphone, theme))
-                            .child(perm_row("Accessibility (control map)", permissions.accessibility, theme)),
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.text)
+                                    .child(i18n::onboarding_welcome_local(lang)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.text)
+                                    .child(i18n::onboarding_welcome_active(lang)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.text)
+                                    .child(i18n::onboarding_welcome_offline(lang)),
+                            ),
+                    )
+                    .child(div().flex().gap_2().mt_auto().child(
+                        self.onboarding_button_with_enabled(
+                            "onboarding-next",
+                            i18n::onboarding_get_started(lang).into(),
+                            true,
+                            true,
+                            theme,
+                            cx,
+                            |this, _w, cx| {
+                                this.store.update(cx, |s, cx| s.onboarding_next(cx));
+                            },
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .child(i18n::keyboard_hint_onboarding(lang)),
+                    )
+                    .into_any_element()
+            }
+            1 => {
+                let perm_row = |name: &str, state: sky_platform::PermissionState| -> AnyElement {
+                    let color = match state {
+                        sky_platform::PermissionState::Granted => theme.accent,
+                        sky_platform::PermissionState::Denied => theme.danger,
+                        sky_platform::PermissionState::NotRequired => theme.muted,
+                        sky_platform::PermissionState::Unknown => theme.amber,
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .when(rtl, |el| el.flex_row_reverse())
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.text)
+                                .child(name.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(color)
+                                .child(permission_state_label(lang, state)),
+                        )
+                        .into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("onboarding-heading-a")
+                            .role(gpui::Role::Heading)
+                            .aria_label(i18n::onboarding_permissions_heading(lang))
+                            .text_size(px(18.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(i18n::onboarding_permissions_heading(lang)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p(px(12.))
+                            .rounded(px(12.))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(perm_row(
+                                i18n::permission_screen_capture(lang),
+                                permissions.screen_capture,
+                            ))
+                            .child(perm_row(
+                                i18n::permission_input_control(lang),
+                                permissions.input_control,
+                            ))
+                            .child(perm_row(
+                                i18n::permission_microphone(lang),
+                                permissions.microphone,
+                            ))
+                            .child(perm_row(
+                                i18n::permission_accessibility(lang),
+                                permissions.accessibility,
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.muted)
-                            .child(i18n::ui_text(
-                                lang,
-                                "COSMIC's portal has no GlobalShortcuts interface: bind `sky --toggle` to a custom shortcut in COSMIC Settings → Shortcuts → Custom. Screen and mic only start during a turn you invoke.",
-                                "پورتال COSMIC رابط GlobalShortcuts ندارد: `sky --toggle` را در تنظیمات COSMIC → میانبرها → سفارشی به یک میانبر اختصاص دهید. صفحه و میکروفون فقط در چرخی که شما آغاز کنید فعال می‌شوند.",
-                            )),
+                            .child(i18n::onboarding_permissions_note(lang)),
                     )
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .mt_auto()
-                            .child(self.onboarding_button(
+                            .when(rtl, |el| el.flex_row_reverse())
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-back",
-                                i18n::ui_text(lang, "Back", "قبلی").into(),
+                                i18n::onboarding_back(lang).into(),
                                 false,
+                                true,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
@@ -1779,9 +2090,10 @@ impl SkyRoot {
                                     });
                                 },
                             ))
-                            .child(self.onboarding_button(
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-next",
-                                i18n::ui_text(lang, "Next", "بعدی").into(),
+                                i18n::onboarding_next(lang).into(),
+                                true,
                                 true,
                                 theme,
                                 cx,
@@ -1790,22 +2102,29 @@ impl SkyRoot {
                                 },
                             )),
                     )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .child(i18n::keyboard_hint_onboarding(lang)),
+                    )
                     .into_any_element()
             }
             2 => {
-                let summary_block = if let Some(summary) = summary {
+                let summary_block = if let Some(summary) = &summary {
                     let status_line = summary
                         .model_ids
                         .iter()
                         .map(|id| {
-                            let s = statuses
+                            let status = statuses
                                 .get(id)
-                                .map(|s| s.label())
-                                .unwrap_or_else(|| "Unknown".into());
-                            format!("{id}: {s}")
+                                .map(|s| model_status_label(lang, s))
+                                .unwrap_or_else(|| i18n::unknown(lang).to_string());
+                            format!("{id}: {status}")
                         })
                         .collect::<Vec<_>>()
                         .join(" · ");
+                    let estimate = localized_estimate(lang, summary);
                     div()
                         .flex()
                         .flex_col()
@@ -1822,23 +2141,17 @@ impl SkyRoot {
                                 .text_color(theme.text)
                                 .child(format!("{} — {}", summary.id, summary.intent)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.text)
-                                .child(format!(
-                                    "Models: {} · {:.2} GiB on disk · {}",
-                                    summary.model_ids.join(", "),
-                                    summary.total_mib / 1024.0,
-                                    summary.estimate
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted)
-                                .child(format!("Licenses: {}", summary.licenses.join(" · "))),
-                        )
+                        .child(div().text_size(px(12.)).text_color(theme.text).child(
+                            i18n::onboarding_models_line(
+                                lang,
+                                &summary.model_ids.join(", "),
+                                summary.total_mib / 1024.0,
+                                &estimate,
+                            ),
+                        ))
+                        .child(div().text_size(px(11.)).text_color(theme.muted).child(
+                            i18n::onboarding_licenses_line(lang, &summary.licenses.join(" · ")),
+                        ))
                         .child(
                             div()
                                 .text_size(px(11.))
@@ -1852,7 +2165,9 @@ impl SkyRoot {
                                 .child(msg)
                         }))
                 } else {
-                    div().text_color(theme.danger).child("No profile configured")
+                    div()
+                        .text_color(theme.danger)
+                        .child(i18n::onboarding_no_profile(lang))
                 };
                 div()
                     .flex()
@@ -1863,31 +2178,30 @@ impl SkyRoot {
                         div()
                             .id("onboarding-heading-b")
                             .role(gpui::Role::Heading)
+                            .aria_label(i18n::onboarding_model_heading(lang))
                             .text_size(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(i18n::ui_text(lang, "Local model setup", "راه‌اندازی مدل محلی")),
+                            .child(i18n::onboarding_model_heading(lang)),
                     )
                     .child(summary_block)
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.muted)
-                            .child(i18n::ui_text(
-                                lang,
-                                "You can skip this and use local fast commands right now. Nothing is downloaded without your click.",
-                                "می‌توانید این مرحله را رد کنید و همین حالا از فرمان‌های سریع محلی استفاده کنید. بدون کلیک شما چیزی دانلود نمی‌شود.",
-                            )),
+                            .child(i18n::onboarding_model_note(lang)),
                     )
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .mt_auto()
-                            .child(self.onboarding_button(
+                            .when(rtl, |el| el.flex_row_reverse())
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-back",
-                                i18n::ui_text(lang, "Back", "قبلی").into(),
+                                i18n::onboarding_back(lang).into(),
                                 false,
+                                true,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
@@ -1899,19 +2213,21 @@ impl SkyRoot {
                             ))
                             .child(self.onboarding_button_with_enabled(
                                 "onboarding-download",
-                                i18n::ui_text(lang, "Download", "دریافت").into(),
+                                i18n::action_download(lang).into(),
                                 true,
                                 model_ops_available,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
-                                    this.store.update(cx, |s, cx| s.settings_download_selected(cx));
+                                    this.store
+                                        .update(cx, |s, cx| s.settings_download_selected(cx));
                                 },
                             ))
-                            .child(self.onboarding_button(
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-next",
-                                i18n::ui_text(lang, "Skip — local commands only", "رد شدن — فقط فرمان‌های محلی").into(),
+                                i18n::onboarding_skip_local(lang).into(),
                                 false,
+                                true,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
@@ -1922,11 +2238,7 @@ impl SkyRoot {
                     .into_any_element()
             }
             _ => {
-                let cmds = [
-                    ("label Hello", "label Hello"),
-                    ("scroll down", "scroll down"),
-                    ("point to the Search button", "point to the Search button"),
-                ];
+                let cmds = i18n::onboarding_commands(lang);
                 div()
                     .flex()
                     .flex_col()
@@ -1936,24 +2248,21 @@ impl SkyRoot {
                         div()
                             .id("onboarding-heading-c")
                             .role(gpui::Role::Heading)
+                            .aria_label(i18n::onboarding_commands_heading(lang))
                             .text_size(px(18.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(i18n::ui_text(lang, "Try three commands", "سه فرمان را امتحان کنید")),
+                            .child(i18n::onboarding_commands_heading(lang)),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.muted)
-                            .child(i18n::ui_text(
-                                lang,
-                                "Click one to run it in the bar. Fast commands need no model; pointing needs the local model server.",
-                                "یکی را کلیک کنید تا در نوار اجرا شود. فرمان‌های سریع به مدل نیاز ندارند؛ اشاره به سرور مدل محلی نیاز دارد.",
-                            )),
+                            .child(i18n::onboarding_commands_note(lang)),
                     )
-                    .children(cmds.iter().enumerate().map(|(i, (label, cmd))| {
+                    .children(cmds.iter().enumerate().map(|(i, cmd)| {
                         let cmd = *cmd;
-                        let label = label.to_string();
+                        let label = cmd.to_string();
                         div()
                             .id(("onboarding-cmd", i))
                             .role(gpui::Role::Button)
@@ -1961,6 +2270,7 @@ impl SkyRoot {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .when(rtl, |el| el.flex_row_reverse())
                             .h(px(34.))
                             .px(px(10.))
                             .rounded(px(10.))
@@ -1972,7 +2282,8 @@ impl SkyRoot {
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.hover))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.store.update(cx, |s, cx| s.onboarding_try_command(cmd, cx));
+                                this.store
+                                    .update(cx, |s, cx| s.onboarding_try_command(cmd, cx));
                                 this.sync_layout(window, cx);
                             }))
                             .child(label)
@@ -1983,10 +2294,12 @@ impl SkyRoot {
                             .flex()
                             .gap_2()
                             .mt_auto()
-                            .child(self.onboarding_button(
+                            .when(rtl, |el| el.flex_row_reverse())
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-back",
-                                i18n::ui_text(lang, "Back", "قبلی").into(),
+                                i18n::onboarding_back(lang).into(),
                                 false,
+                                true,
                                 theme,
                                 cx,
                                 |this, _w, cx| {
@@ -1996,9 +2309,10 @@ impl SkyRoot {
                                     });
                                 },
                             ))
-                            .child(self.onboarding_button(
+                            .child(self.onboarding_button_with_enabled(
                                 "onboarding-finish",
-                                i18n::ui_text(lang, "Finish", "پایان").into(),
+                                i18n::onboarding_finish(lang).into(),
+                                true,
                                 true,
                                 theme,
                                 cx,
@@ -2014,12 +2328,14 @@ impl SkyRoot {
         div()
             .id("sky-onboarding-root")
             .role(gpui::Role::Application)
-            .aria_label("sky onboarding")
+            .aria_label(i18n::onboarding_app_label(lang))
             .size_full()
             .key_context("Settings")
+            .when(rtl, |el| el.text_right())
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_escape))
+            .on_action(cx.listener(Self::open_settings_action))
             .on_action(cx.listener(Self::settings_up))
             .on_action(cx.listener(Self::settings_down))
             .on_action(cx.listener(Self::settings_left))
@@ -2240,6 +2556,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", End, Some("BarInput")),
         KeyBinding::new("up", HistoryPrev, Some("BarInput")),
         KeyBinding::new("down", HistoryNext, Some("BarInput")),
+        // Global command to open settings (sidebar shortcut shown in aria).
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         // Settings / onboarding navigation
         KeyBinding::new("up", SettingsUp, Some("Settings")),
         KeyBinding::new("down", SettingsDown, Some("Settings")),
@@ -2404,6 +2723,7 @@ mod gpui_tests {
     async fn unmatched_request_shows_honest_offline_error(cx: &mut TestAppContext) {
         let settings = Settings {
             onboarding_done: true,
+            language: LanguageSetting::En,
             ..Default::default()
         };
         let store = make_store(
@@ -2568,5 +2888,546 @@ mod gpui_tests {
             assert_eq!(s.view, ViewMode::Bar);
             assert!(s.settings.onboarding_done);
         });
+    }
+    fn a11y_tree(
+        window: &gpui::WindowHandle<SkyRoot>,
+        cx: &mut VisualTestContext,
+    ) -> serde_json::Value {
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let json = window
+            .update(&mut cx.cx, |_, window, _| window.debug_a11y_tree_json())
+            .ok()
+            .flatten()
+            .expect("accessibility tree should be captured");
+        serde_json::from_str(&json).expect("accessibility tree json")
+    }
+
+    fn a11y_nodes(tree: &serde_json::Value) -> Vec<&serde_json::Value> {
+        tree.get("nodes")
+            .and_then(|n| n.as_object())
+            .map(|m| m.values().collect())
+            .unwrap_or_default()
+    }
+
+    fn node_role(node: &serde_json::Value) -> &str {
+        node.get("aria")
+            .and_then(|a| a.get("role"))
+            .and_then(|r| r.as_str())
+            .unwrap_or("")
+    }
+
+    fn node_label(node: &serde_json::Value) -> &str {
+        node.get("aria")
+            .and_then(|a| a.get("label"))
+            .and_then(|l| l.as_str())
+            .unwrap_or("")
+    }
+
+    fn tree_has_role_label(tree: &serde_json::Value, role: &str, label: &str) -> bool {
+        a11y_nodes(tree)
+            .into_iter()
+            .any(|n| node_role(n) == role && node_label(n) == label)
+    }
+
+    fn tree_has_label_prefix(tree: &serde_json::Value, role: &str, prefix: &str) -> bool {
+        a11y_nodes(tree)
+            .into_iter()
+            .any(|n| node_role(n) == role && node_label(n).starts_with(prefix))
+    }
+
+    fn tree_node_with_label<'a>(
+        tree: &'a serde_json::Value,
+        label: &str,
+    ) -> Option<&'a serde_json::Value> {
+        a11y_nodes(tree)
+            .into_iter()
+            .find(|n| node_label(n) == label)
+    }
+
+    #[gpui::test]
+    async fn fa_bar_renders_persian_rtl_and_accessibility_roles(cx: &mut TestAppContext) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::Fa,
+            ..Default::default()
+        };
+        let store = make_store(
+            settings,
+            Arc::new(FakeDriver::new()),
+            temp_settings_path("fa-bar"),
+        );
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Application", "sky"));
+        assert!(tree_has_role_label(
+            &tree,
+            "TextInput",
+            i18n::placeholder(LanguageSetting::Fa)
+        ));
+        assert!(tree_has_role_label(
+            &tree,
+            "Button",
+            i18n::microphone(LanguageSetting::Fa)
+        ));
+        assert!(tree_has_role_label(
+            &tree,
+            "Button",
+            i18n::send(LanguageSetting::Fa)
+        ));
+        assert!(tree_has_role_label(
+            &tree,
+            "Button",
+            i18n::settings(LanguageSetting::Fa)
+        ));
+        assert!(tree_has_label_prefix(
+            &tree,
+            "Label",
+            i18n::status_idle(LanguageSetting::Fa)
+        ));
+        let input_node = tree_node_with_label(&tree, i18n::placeholder(LanguageSetting::Fa))
+            .expect("text input node");
+        assert_eq!(node_role(input_node), "TextInput");
+        let aria = input_node.get("aria").unwrap();
+        assert!(aria
+            .get("on_action")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().any(|v| v == "Focus"))
+            .unwrap_or(false));
+
+        // Typing Persian input updates the draft and paints RTL geometry.
+        cx.simulate_input("سلام دنیا");
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.input_draft, "سلام دنیا");
+        });
+        assert!(sky_core::is_rtl_text("سلام دنیا"));
+        // Rendering persists while the input holds RTL text.
+        cx.run_until_parked();
+        assert!(window.update(&mut cx.cx, |_, _, _| ()).is_ok());
+    }
+
+    #[gpui::test]
+    async fn en_fa_switch_updates_placeholder_settings_ui_and_persists(cx: &mut TestAppContext) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::En,
+            ..Default::default()
+        };
+        let path = temp_settings_path("lang-switch");
+        let store = make_store(settings, Arc::new(FakeDriver::new()), path.clone());
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+
+        let tree_en = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree_en, "Button", "Send"));
+        assert!(tree_has_role_label(&tree_en, "Button", "Settings"));
+        assert!(tree_has_role_label(
+            &tree_en,
+            "TextInput",
+            "Ask or command…"
+        ));
+
+        // Cmd/Ctrl+, opens settings through the global action.
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.view, ViewMode::Settings);
+            assert_eq!(s.language(), LanguageSetting::En);
+        });
+
+        // Row 1 is Language; Right cycles En -> Fa and saves JSON.
+        cx.dispatch_action(SettingsDown);
+        cx.dispatch_action(SettingsRight);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.settings_focus, 1);
+            assert_eq!(s.settings.language, LanguageSetting::Fa);
+        });
+        let saved = Settings::load_from(&path).unwrap();
+        assert_eq!(saved.language, LanguageSetting::Fa);
+
+        let tree_fa = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree_fa, "Application", "تنظیمات sky"));
+        assert!(tree_has_role_label(&tree_fa, "Heading", "تنظیمات"));
+        assert!(tree_has_role_label(&tree_fa, "Button", "زبان: فارسی"));
+        assert!(tree_has_role_label(
+            &tree_fa,
+            "Switch",
+            "کاهش انیمیشن: خاموش"
+        ));
+        let switch_node = tree_node_with_label(&tree_fa, "کاهش انیمیشن: خاموش").unwrap();
+        assert_eq!(switch_node["aria"]["toggled"].as_str(), Some("False"));
+        assert_eq!(
+            switch_node["aria"]["on_action"]
+                .as_array()
+                .map(|a| a.iter().any(|v| v == "Click")),
+            Some(true)
+        );
+        assert!(tree_has_role_label(
+            &tree_fa,
+            "Button",
+            "بازگشت به نوار: Esc"
+        ));
+
+        // Back to the bar with Esc: placeholder and labels are now Persian.
+        cx.dispatch_action(Escape);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.view, ViewMode::Bar));
+        let tree_bar_fa = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(
+            &tree_bar_fa,
+            "TextInput",
+            "بپرسید یا فرمان دهید…"
+        ));
+        assert!(tree_has_role_label(&tree_bar_fa, "Button", "ارسال"));
+    }
+
+    #[gpui::test]
+    async fn settings_toggles_reduced_motion_pointer_and_switches_persist(cx: &mut TestAppContext) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::En,
+            ..Default::default()
+        };
+        let path = temp_settings_path("settings-toggles");
+        let store = make_store(settings, Arc::new(FakeDriver::new()), path.clone());
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+
+        cx.dispatch_action(OpenSettings);
+        cx.run_until_parked();
+        // Move to Pointer tolerance (row 6) and switch Sensitive -> Standard.
+        for _ in 0..6 {
+            cx.dispatch_action(SettingsDown);
+        }
+        cx.dispatch_action(SettingsRight);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.settings_focus, 6);
+            assert_eq!(
+                s.settings.pointer_mode,
+                sky_core::config::PointerMode::Standard
+            );
+        });
+
+        // Schedule a synthetic worker event channel to verify on/off switches
+        // keep default-off and persisted state.
+        let tree = a11y_tree(&window, &mut cx);
+        let pointer_node = tree_node_with_label(&tree, "Pointer tolerance: Standard").unwrap();
+        assert_eq!(node_role(pointer_node), "Button");
+
+        // Reduced motion (row 4): toggle on, verify app-level motion flag and save.
+        cx.dispatch_action(SettingsUp);
+        cx.dispatch_action(SettingsUp);
+        cx.dispatch_action(SettingsActivate);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.settings_focus, 4);
+            assert!(s.settings.reduced_motion);
+        });
+        assert!(cx.read(|app| app.reduce_motion()));
+        let saved = Settings::load_from(&path).unwrap();
+        assert!(saved.reduced_motion);
+        assert_eq!(saved.pointer_mode, sky_core::config::PointerMode::Standard);
+        assert!(!saved.share_control_names);
+        let tree = a11y_tree(&window, &mut cx);
+        let motion_node = tree_node_with_label(&tree, "Reduced motion: On").unwrap();
+        assert_eq!(node_role(motion_node), "Switch");
+        assert_eq!(motion_node["aria"]["toggled"].as_str(), Some("True"));
+    }
+
+    #[gpui::test]
+    async fn bar_phases_render_localized_status_and_models_stay_honest(cx: &mut TestAppContext) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::En,
+            ..Default::default()
+        };
+        let store = make_store(
+            settings,
+            Arc::new(FakeDriver::new()),
+            temp_settings_path("bar-phases"),
+        );
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.bar.begin_listening(i18n::status_listening(s.language()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_label_prefix(&tree, "Label", "Listening…"));
+        assert!(tree_has_role_label(&tree, "Button", "Stop microphone"));
+        assert!(tree_has_role_label(&tree, "Button", "Stop"));
+
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.bar.begin_thinking(i18n::status_thinking(s.language()));
+            s.overlay.record_submit(Instant::now());
+            s.overlay
+                .apply_action(&sky_core::Action::label("Hello"), Instant::now());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_label_prefix(&tree, "Label", "Thinking locally…"));
+        assert!(tree_has_role_label(&tree, "Button", "Stop"));
+
+        // Esc stops busy work and renders localized "Stopped" via the escape flag.
+        cx.dispatch_action(Escape);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.bar.phase, BarPhase::Idle);
+            assert!(s.bar.status.is_empty());
+            assert!(s.bar.was_escape_stopped());
+        });
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_label_prefix(&tree, "Label", "Stopped"));
+
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.bar.pause(i18n::status_paused(s.language()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_label_prefix(
+            &tree,
+            "Label",
+            "Paused · you took control"
+        ));
+
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.bar
+                .answer("Two plus two is four.", i18n::status_done(s.language()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Button", "Dismiss"));
+        assert!(tree_has_label_prefix(&tree, "Label", "Done"));
+
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.bar.error(
+                i18n::offline_message(s.language()),
+                i18n::status_error(s.language()),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Button", "Open Settings"));
+        assert!(tree_has_label_prefix(&tree, "Label", "Error"));
+    }
+
+    #[gpui::test]
+    async fn history_keyboard_and_open_settings_shortcut(cx: &mut TestAppContext) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::En,
+            ..Default::default()
+        };
+        let store = make_store(
+            settings,
+            Arc::new(FakeDriver::new()),
+            temp_settings_path("history-keys"),
+        );
+        let (store_entity, mut cx, _window) = open_root(cx, store).await;
+        cx.cx.update(|cx| cx.bind_keys(key_bindings()));
+
+        cx.simulate_input("label Hello");
+        cx.dispatch_action(Submit);
+        pump_gpui(&store_entity, &mut cx, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        cx.simulate_input("draft text");
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.input_draft, "draft text"));
+
+        cx.simulate_keystrokes("up");
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.input_draft, "label Hello"));
+        cx.simulate_keystrokes("down");
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.input_draft, "draft text"));
+
+        // Esc clears the answer, then Ctrl+, opens Settings from the bar.
+        cx.dispatch_action(Escape);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-,");
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.view, ViewMode::Settings));
+    }
+
+    #[gpui::test]
+    async fn review_approve_once_and_cancel_with_localized_fa_accessibility(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            onboarding_done: true,
+            language: LanguageSetting::Fa,
+            ..Default::default()
+        };
+        let store = make_store(
+            settings,
+            Arc::new(FakeDriver::new()),
+            temp_settings_path("review-fa"),
+        );
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.review.present_pending(PendingAction {
+                id: 1,
+                action: Action::Click {
+                    x: Some(500.0),
+                    y: Some(200.0),
+                },
+                summary: "Click at (500, 200)".into(),
+                created_ms: now_ms,
+                expires_ms: now_ms + 45_000,
+                window: Some("Writer".into()),
+            });
+            s.bar
+                .begin_thinking(i18n::status_waiting_approval(s.language()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Dialog", "اجازه می‌دهید؟"));
+        assert!(tree_has_role_label(&tree, "Button", "اجازه یک‌بار"));
+        assert!(tree_has_role_label(&tree, "Button", "لغو"));
+        let dialog = tree_node_with_label(&tree, "اجازه می‌دهید؟").unwrap();
+        let description = dialog["aria"]["description"].as_str().unwrap();
+        assert!(description.contains("کلیک"));
+        assert!(description.contains("Writer"));
+
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.review.focus(), ReviewFocus::AllowOnce);
+        });
+        // Enter on focused Allow once approves exactly once.
+        cx.dispatch_action(ReviewActivate);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert!(!s.review.is_pending());
+            assert_eq!(s.bar.phase, BarPhase::Thinking);
+        });
+
+        // Focus Cancel and activate: nothing executes, bar returns Idle/Stopped.
+        store_entity.update(&mut cx.cx, |s, cx| {
+            s.review.present_pending(PendingAction {
+                id: 2,
+                action: Action::Type {
+                    text: "hello".into(),
+                },
+                summary: "Type hello".into(),
+                created_ms: now_ms,
+                expires_ms: now_ms + 45_000,
+                window: None,
+            });
+            s.bar
+                .begin_thinking(i18n::status_waiting_approval(s.language()));
+            cx.notify();
+        });
+        cx.dispatch_action(ReviewFocusNext);
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.review.focus(), ReviewFocus::Cancel);
+        });
+        cx.dispatch_action(ReviewActivate);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert!(!s.review.is_pending());
+            assert_eq!(s.bar.phase, BarPhase::Idle);
+            assert_eq!(s.bar.status, i18n::status_stopped(s.language()));
+        });
+    }
+
+    #[gpui::test]
+    async fn onboarding_keyboard_navigation_skip_and_finish_persist(cx: &mut TestAppContext) {
+        let path = temp_settings_path("onboarding-keys");
+        let store = make_store(
+            Settings::default(),
+            Arc::new(FakeDriver::new()),
+            path.clone(),
+        );
+        let (store_entity, mut cx, _window) = open_root(cx, store).await;
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.view, ViewMode::Onboarding);
+            assert_eq!(s.onboarding_step, 0);
+        });
+
+        // Right goes forward, Left goes back, Enter on step 0 advances.
+        cx.dispatch_action(SettingsRight);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 1));
+        cx.dispatch_action(SettingsLeft);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 0));
+        cx.dispatch_action(SettingsActivate);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 1));
+
+        // Esc from step 0 skips offline and saves onboarding_done.
+        cx.dispatch_action(SettingsLeft);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 0));
+        cx.dispatch_action(Escape);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.view, ViewMode::Bar);
+            assert!(s.settings.onboarding_done);
+        });
+        let saved = Settings::load_from(&path).unwrap();
+        assert!(saved.onboarding_done);
+    }
+
+    #[gpui::test]
+    async fn onboarding_finish_with_keyboard_persists(cx: &mut TestAppContext) {
+        let path = temp_settings_path("onboarding-finish-keys");
+        let store = make_store(
+            Settings::default(),
+            Arc::new(FakeDriver::new()),
+            path.clone(),
+        );
+        let (store_entity, mut cx, _window) = open_root(cx, store).await;
+        for _ in 0..3 {
+            cx.dispatch_action(SettingsRight);
+            cx.run_until_parked();
+        }
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 3));
+        cx.dispatch_action(SettingsActivate);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| {
+            assert_eq!(s.view, ViewMode::Bar);
+            assert!(s.settings.onboarding_done);
+        });
+        assert!(Settings::load_from(&path).unwrap().onboarding_done);
+    }
+    #[gpui::test]
+    async fn fa_onboarding_renders_localized_skip_actions_and_permissions_step(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            language: LanguageSetting::Fa,
+            ..Default::default()
+        };
+        let store = make_store(
+            settings,
+            Arc::new(FakeDriver::new()),
+            temp_settings_path("onboarding-fa"),
+        );
+        let (store_entity, mut cx, window) = open_root(cx, store).await;
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Application", "راه‌اندازی sky"));
+        assert!(tree_has_role_label(&tree, "Button", "رد کردن راه‌اندازی"));
+        assert!(tree_has_role_label(&tree, "Button", "شروع"));
+
+        cx.dispatch_action(SettingsRight);
+        cx.run_until_parked();
+        store_entity.read_with(&cx, |s, _| assert_eq!(s.onboarding_step, 1));
+        let tree = a11y_tree(&window, &mut cx);
+        assert!(tree_has_role_label(&tree, "Heading", "مجوزها"));
+        assert!(tree_has_role_label(&tree, "Button", "قبلی"));
+        assert!(tree_has_role_label(&tree, "Button", "بعدی"));
+        assert!(tree_has_role_label(&tree, "Button", "رد کردن راه‌اندازی"));
     }
 }

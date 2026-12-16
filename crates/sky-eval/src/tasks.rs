@@ -677,7 +677,11 @@ fn run_live_case(
             }
             fixture.activate()?;
             let inner = sky_platform::linux::LinuxDriver::detect()?;
-            let driver = Arc::new(crate::fixture::GuardedDriver::new(inner, title.clone()));
+            let driver = Arc::new(crate::fixture::GuardedDriver::new(
+                inner,
+                title.clone(),
+                fixture.state_path(),
+            ));
             driver.assert_active()?;
             driver.park_pointer_in_fixture()?;
             let adapter = sky_agent::ChatModelAdapter::new(chat.clone())
@@ -704,7 +708,7 @@ fn run_live_case(
     let settings = AgentSettings {
         max_rounds: case.max_rounds,
         watch_takeover: false,
-        share_control_names: false,
+        share_control_names: true,
         record_enabled: false,
         ..AgentSettings::default()
     };

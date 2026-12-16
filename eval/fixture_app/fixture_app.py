@@ -37,6 +37,7 @@ def initial_state(title, pid=None):
         "scrolled": False,
         "scroll_value": 0.0,
         "last_event": "init",
+        "targets": {},
     }
 
 
@@ -123,6 +124,10 @@ def self_test():
 
 
 def run_gui(args):
+    # COSMIC's XWayland drops XTest synthetic input and GTK3's default XI2
+    # path ignores core XSendEvent synthetic events; core device events accept
+    # window-targeted events from the guarded eval driver.
+    os.environ.setdefault("GDK_CORE_DEVICE_EVENTS", "1")
     try:
         import gi
 
@@ -238,10 +243,36 @@ def run_gui(args):
     reminders.connect("toggled", on_reminders_toggled)
     scrolled.get_vadjustment().connect("value-changed", on_scroll)
 
+    def target_center(widget):
+        translated = widget.translate_coordinates(window, 0, 0)
+        if len(translated) == 3:
+            ok, x, y = translated
+        else:
+            ok = True
+            x, y = translated
+        alloc = widget.get_allocation()
+        win_w = window.get_allocated_width()
+        win_h = window.get_allocated_height()
+        if not ok or win_w <= 0 or win_h <= 0 or alloc.width <= 0 or alloc.height <= 0:
+            return None
+        return [
+            round((x + alloc.width / 2) / win_w * 1000, 1),
+            round((y + alloc.height / 2) / win_h * 1000, 1),
+        ]
+
+    def update_targets():
+        state["targets"] = {
+            "entry": target_center(entry),
+            "add_note": target_center(add_button),
+            "reminders": target_center(reminders),
+            "notes_list": target_center(scrolled),
+        }
+
     def mark_ready():
         if not state["ready"]:
             state["ready"] = True
             state["last_event"] = "ready"
+            update_targets()
             persist()
             entry.grab_focus()
         return False
@@ -251,11 +282,16 @@ def run_gui(args):
             entry.grab_focus()
         return False
 
+    def on_focus_in(_widget, _event):
+        GLib.idle_add(focus_entry)
+        return False
+
     def on_destroy(_widget):
         Gtk.main_quit()
         return False
 
     window.connect("destroy", on_destroy)
+    window.connect("focus-in-event", on_focus_in)
     window.show_all()
     window.present()
     GLib.timeout_add(120, mark_ready)

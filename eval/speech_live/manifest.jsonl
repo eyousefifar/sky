@@ -1,0 +1,20 @@
+{"clip":"eval/speech_live/en_00.wav","command":"scroll down","expected_route":"fast","language":"en","transcript":"scroll down"}
+{"clip":"eval/speech_live/en_01.wav","command":"scroll up","expected_route":"fast","language":"en","transcript":"scroll up"}
+{"clip":"eval/speech_live/en_02.wav","command":"new tab","expected_route":"fast","language":"en","transcript":"new tab"}
+{"clip":"eval/speech_live/en_03.wav","command":"open calculator","expected_route":"fast","language":"en","transcript":"open calculator"}
+{"clip":"eval/speech_live/en_04.wav","command":"click","expected_route":"fast","language":"en","transcript":"click"}
+{"clip":"eval/speech_live/en_05.wav","command":"type Hello","expected_route":"fast","language":"en","transcript":"type Hello"}
+{"clip":"eval/speech_live/en_06.wav","command":"label Hello","expected_route":"fast","language":"en","transcript":"label Hello"}
+{"clip":"eval/speech_live/en_07.wav","command":"screenshot","expected_route":"fast","language":"en","transcript":"screenshot"}
+{"clip":"eval/speech_live/en_08.wav","command":"copy selection","expected_route":"fast","language":"en","transcript":"copy selection"}
+{"clip":"eval/speech_live/en_09.wav","command":"paste","expected_route":"fast","language":"en","transcript":"paste"}
+{"clip":"eval/speech_live/fa_00.wav","command":"به پایین برو","expected_route":"fast","language":"fa","transcript":"به پایین برو"}
+{"clip":"eval/speech_live/fa_01.wav","command":"به بالا برو","expected_route":"fast","language":"fa","transcript":"به بالا برو"}
+{"clip":"eval/speech_live/fa_02.wav","command":"تب جدید باز کن","expected_route":"fast","language":"fa","transcript":"تب جدید باز کن"}
+{"clip":"eval/speech_live/fa_03.wav","command":"ماشین حساب را باز کن","expected_route":"fast","language":"fa","transcript":"ماشین حساب را باز کن"}
+{"clip":"eval/speech_live/fa_04.wav","command":"کلیک کن","expected_route":"fast","language":"fa","transcript":"کلیک کن"}
+{"clip":"eval/speech_live/fa_05.wav","command":"کپی کن","expected_route":"fast","language":"fa","transcript":"کپی کن"}
+{"clip":"eval/speech_live/fa_06.wav","command":"بچسبان","expected_route":"fast","language":"fa","transcript":"بچسبان"}
+{"clip":"eval/speech_live/fa_07.wav","command":"اسکرین شات","expected_route":"fast","language":"fa","transcript":"اسکرین شات"}
+{"clip":"eval/speech_live/fa_08.wav","command":"تایپ کن سلام","expected_route":"fast","language":"fa","transcript":"تایپ کن سلام"}
+{"clip":"eval/speech_live/fa_09.wav","command":"نوار آدرس","expected_route":"fast","language":"fa","transcript":"نوار آدرس"}

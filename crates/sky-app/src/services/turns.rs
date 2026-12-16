@@ -9,7 +9,7 @@
 //! `UiWake` wakes the foreground loop immediately instead of waiting for the
 //! next poll tick.
 
-use crate::services::events::{AppEvent, EventQueue};
+use crate::services::events::{AppEvent, BarReply, EventQueue};
 use crate::services::models::ModelSlot;
 use crate::state::overlay::OverlayUpdate;
 use gpui::SendForegroundExecutor;
@@ -405,7 +405,13 @@ fn turn_worker(
                     queue: queue.clone(),
                     wake: wake.clone(),
                 };
-                let mut host = WorkerHost;
+                let mut host = WorkerHost {
+                    turn_id,
+                    epoch,
+                    session: session.clone(),
+                    queue: queue.clone(),
+                    wake: wake.clone(),
+                };
                 let started = Instant::now();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     agent.submit(&input, &session, &mut approver, &mut overlay, &mut host)
@@ -531,9 +537,68 @@ impl OverlaySink for WorkerOverlay {
     }
 }
 
-struct WorkerHost;
+struct WorkerHost {
+    turn_id: u64,
+    epoch: u64,
+    session: Session,
+    queue: EventQueue,
+    wake: UiWake,
+}
+
+impl WorkerHost {
+    fn log_bar(&self, action: &str, hidden: Option<bool>) {
+        crate::services::log::log_event(
+            "bar_overlap",
+            json!({
+                "action": action,
+                "turn": self.turn_id,
+                "epoch": self.epoch,
+                "hidden": hidden,
+            }),
+        );
+    }
+}
 
 impl TurnHost for WorkerHost {
+    fn hide_if_overlapping(&mut self, rect: &NormRect) -> bool {
+        if !self.session.is_current(self.epoch) {
+            self.log_bar("skip_stale", None);
+            return false;
+        }
+        let reply = Arc::new(BarReply::new());
+        self.queue.push(AppEvent::BarOverlapHide {
+            turn_id: self.turn_id,
+            epoch: self.epoch,
+            rect: *rect,
+            reply: reply.clone(),
+        });
+        self.wake.wake();
+        match reply.wait(Duration::from_millis(500)) {
+            Some(hidden) => {
+                self.log_bar(if hidden { "hide" } else { "noop" }, Some(hidden));
+                hidden
+            }
+            None => {
+                self.log_bar("timeout", None);
+                false
+            }
+        }
+    }
+
+    fn restore_bar(&mut self) {
+        let reply = Arc::new(BarReply::new());
+        self.queue.push(AppEvent::BarOverlapRestore {
+            turn_id: self.turn_id,
+            epoch: self.epoch,
+            reply: reply.clone(),
+        });
+        self.wake.wake();
+        match reply.wait(Duration::from_millis(500)) {
+            Some(restored) => self.log_bar(if restored { "restore" } else { "restore_noop" }, None),
+            None => self.log_bar("restore_timeout", None),
+        }
+    }
+
     fn copy_screenshot(&mut self, frame: &Frame, rect: Option<NormRect>) -> Result<(), SkyError> {
         if rect.is_some() {
             return Err(SkyError::Unavailable(

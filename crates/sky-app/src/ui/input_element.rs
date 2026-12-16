@@ -5,9 +5,10 @@
 
 use gpui::{
     fill, point, px, relative, rgba, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextRun,
-    UnderlineStyle, Window,
+    GlobalElementId, InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextAlign,
+    TextRun, UnderlineStyle, Window,
 };
+use sky_core::is_rtl_text;
 
 use super::root_view::SkyRoot;
 use super::theme::Theme;
@@ -21,6 +22,7 @@ pub struct PrepaintState {
     pub line: Option<ShapedLine>,
     pub cursor: Option<PaintQuad>,
     pub selection: Option<PaintQuad>,
+    pub rtl: bool,
 }
 
 impl Element for TextElement {
@@ -105,10 +107,18 @@ impl Element for TextElement {
         };
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let display_len = display_text.len();
+        let rtl = is_rtl_text(&display_text);
         let line = window
             .text_system()
             .shape_line(display_text.into(), font_size, &runs, None);
-        let cursor_x = line.x_for_index(cursor.min(display_len));
+        // RTL text is right-aligned within the input box; keep cursor and
+        // selection geometry in the same coordinate space as the painted line.
+        let align_offset = if rtl {
+            (bounds.size.width - line.width()).max(px(0.0))
+        } else {
+            px(0.0)
+        };
+        let cursor_x = align_offset + line.x_for_index(cursor.min(display_len));
         let (selection, cursor_quad) = if selected_range.is_empty() {
             (
                 None,
@@ -121,17 +131,13 @@ impl Element for TextElement {
                 )),
             )
         } else {
+            let start_x = align_offset + line.x_for_index(selected_range.start.min(display_len));
+            let end_x = align_offset + line.x_for_index(selected_range.end.min(display_len));
             (
                 Some(fill(
                     gpui::Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start.min(display_len)),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end.min(display_len)),
-                            bounds.bottom(),
-                        ),
+                        point(bounds.left() + start_x, bounds.top()),
+                        point(bounds.left() + end_x, bounds.bottom()),
                     ),
                     rgba(0x2F7BFF40),
                 )),
@@ -142,6 +148,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor: cursor_quad,
             selection,
+            rtl,
         }
     }
 
@@ -165,10 +172,15 @@ impl Element for TextElement {
             window.paint_quad(selection);
         }
         let line = prepaint.line.take().expect("line prepainted");
+        let align_offset = if prepaint.rtl {
+            (bounds.size.width - line.width()).max(px(0.0))
+        } else {
+            px(0.0)
+        };
         line.paint(
-            bounds.origin,
+            point(bounds.origin.x + align_offset, bounds.origin.y),
             window.line_height(),
-            gpui::TextAlign::Left,
+            TextAlign::Left,
             None,
             window,
             cx,

@@ -12,9 +12,14 @@ use crate::services::events::{AppEvent, EventQueue, SpeechScope};
 use crate::services::turns::UiWake;
 use sky_core::Session;
 use sky_speech::{
-    AsrEngine, AudioCapture, CpalCapture, CpalPlayback, EndpointerConfig, Playback, SpeechEngines,
-    SpeechEnginesConfig, SpeechPipeline, SpeechQueue, TtsEngine, TtsOptions,
+    AsrEngine, AsrEngineConfig, AudioCapture, CpalCapture, CpalPlayback, EndpointerConfig,
+    PcmAudio, Playback, SpeechError, SpeechPipeline, SpeechQueue, TtsEngine, TtsEngineConfig,
+    TtsOptions, TtsRouter, DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_WHISPER_TIMEOUT_MS, ENV_ASR_ARGS,
+    ENV_ASR_CWD, ENV_ASR_ENGINE, ENV_ASR_MODEL, ENV_ASR_PROGRAM, ENV_ASR_TIMEOUT_MS, ENV_ASR_URL,
+    ENV_TTS_EN_PREFIX, ENV_TTS_FA_PREFIX, ENV_WHISPER_ARGS, ENV_WHISPER_MODEL, ENV_WHISPER_PROGRAM,
+    ENV_WHISPER_TIMEOUT_MS, TTS_SAMPLE_RATE,
 };
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -46,42 +51,288 @@ where
 }
 
 struct EnvSpeechEngines {
-    cache: Mutex<Option<SpeechEngines>>,
+    asr: Mutex<Option<Arc<dyn AsrEngine>>>,
+    tts: Mutex<Option<Arc<dyn TtsEngine>>>,
 }
 
 impl Default for EnvSpeechEngines {
     fn default() -> Self {
         Self {
-            cache: Mutex::new(None),
+            asr: Mutex::new(None),
+            tts: Mutex::new(None),
         }
-    }
-}
-
-impl EnvSpeechEngines {
-    fn with_engines<T>(&self, project: impl FnOnce(&SpeechEngines) -> T) -> Result<T, String> {
-        let mut guard = self
-            .cache
-            .lock()
-            .map_err(|_| "speech engine cache lock poisoned".to_string())?;
-        if guard.is_none() {
-            let config = SpeechEnginesConfig::from_env()
-                .map_err(|e| format!("speech configuration error: {e}"))?;
-            let engines = config
-                .build()
-                .map_err(|e| format!("speech engine unavailable: {e}"))?;
-            *guard = Some(engines);
-        }
-        Ok(project(guard.as_ref().expect("engine cache populated")))
     }
 }
 
 impl SpeechEnginesProvider for EnvSpeechEngines {
     fn build_asr(&self) -> Result<Arc<dyn AsrEngine>, String> {
-        self.with_engines(|engines| engines.asr.clone())
+        let mut guard = self
+            .asr
+            .lock()
+            .map_err(|_| "speech ASR cache lock poisoned".to_string())?;
+        if guard.is_none() {
+            let config = asr_config_from_lookup(|key| std::env::var(key).ok())
+                .map_err(|e| format!("speech ASR configuration error: {e}"))?;
+            let engine = config
+                .build()
+                .map_err(|e| format!("speech ASR engine unavailable: {e}"))?;
+            *guard = Some(engine);
+        }
+        Ok(guard.as_ref().expect("ASR cache populated").clone())
     }
 
     fn build_tts(&self) -> Result<Arc<dyn TtsEngine>, String> {
-        self.with_engines(|engines| engines.tts.clone() as Arc<dyn TtsEngine>)
+        let mut guard = self
+            .tts
+            .lock()
+            .map_err(|_| "speech TTS cache lock poisoned".to_string())?;
+        if guard.is_none() {
+            let lookup = |key: &str| std::env::var(key).ok();
+            let en = tts_config_from_lookup(&lookup, ENV_TTS_EN_PREFIX, "http")
+                .and_then(|cfg| cfg.build().map_err(|e| e.to_string()));
+            let fa = tts_config_from_lookup(&lookup, ENV_TTS_FA_PREFIX, "jsonl")
+                .and_then(|cfg| cfg.build().map_err(|e| e.to_string()));
+            if en.is_err() && fa.is_err() {
+                return Err(format!(
+                    "speech TTS unavailable: EN: {}; FA: {}",
+                    en.err().unwrap_or_default(),
+                    fa.err().unwrap_or_default()
+                ));
+            }
+            let en_engine: Arc<dyn TtsEngine> = match en {
+                Ok(engine) => engine,
+                Err(error) => Arc::new(UnavailableTts::new(format!(
+                    "English TTS unavailable: {error}"
+                ))),
+            };
+            let fa_engine: Arc<dyn TtsEngine> = match fa {
+                Ok(engine) => engine,
+                Err(error) => Arc::new(UnavailableTts::new(format!(
+                    "Persian TTS unavailable: {error}"
+                ))),
+            };
+            let router: Arc<dyn TtsEngine> = Arc::new(TtsRouter::new(en_engine, fa_engine));
+            *guard = Some(router);
+        }
+        Ok(guard.as_ref().expect("TTS cache populated").clone())
+    }
+}
+
+struct UnavailableTts {
+    message: String,
+}
+
+impl UnavailableTts {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl TtsEngine for UnavailableTts {
+    fn synthesize(&self, _text: &str, _options: &TtsOptions) -> Result<PcmAudio, SpeechError> {
+        Err(SpeechError::Unavailable(self.message.clone()))
+    }
+
+    fn name(&self) -> &str {
+        "unavailable"
+    }
+}
+
+fn env_get<F>(lookup: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(key)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn env_required<F>(lookup: &F, key: &str) -> Result<String, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    env_get(lookup, key).ok_or_else(|| format!("{key} is required"))
+}
+
+fn parse_timeout<F>(lookup: &F, key: &str, default_ms: u64) -> Result<Duration, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(raw) = env_get(lookup, key) else {
+        return Ok(Duration::from_millis(default_ms));
+    };
+    let ms: u64 = raw
+        .parse()
+        .map_err(|_| format!("{key} must be a positive integer in milliseconds, got {raw:?}"))?;
+    if ms == 0 {
+        return Err(format!("{key} must be > 0, got {raw:?}"));
+    }
+    Ok(Duration::from_millis(ms))
+}
+
+fn parse_sample_rate<F>(lookup: &F, key: &str) -> Result<u32, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(raw) = env_get(lookup, key) else {
+        return Ok(TTS_SAMPLE_RATE);
+    };
+    let rate: u32 = raw
+        .parse()
+        .map_err(|_| format!("{key} must be an integer sample rate, got {raw:?}"))?;
+    if rate == 0 || rate > 192_000 {
+        return Err(format!("{key} must be in 1..=192000, got {rate}"));
+    }
+    Ok(rate)
+}
+
+fn parse_shell_words(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    match chars.next() {
+                        Some(next) => current.push(next),
+                        None => return Err("trailing backslash".into()),
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                c if c.is_whitespace() => {
+                    if in_word {
+                        out.push(std::mem::take(&mut current));
+                        in_word = false;
+                    }
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_word = true;
+                }
+                '\\' => match chars.next() {
+                    Some(next) => {
+                        current.push(next);
+                        in_word = true;
+                    }
+                    None => return Err("trailing backslash".into()),
+                },
+                c => {
+                    current.push(c);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err("unterminated quote".into());
+    }
+    if in_word {
+        out.push(current);
+    }
+    Ok(out)
+}
+
+fn parse_args<F>(lookup: &F, key: &str) -> Result<Vec<String>, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match env_get(lookup, key) {
+        None => Ok(Vec::new()),
+        Some(raw) => parse_shell_words(&raw).map_err(|error| format!("{key}: {error}")),
+    }
+}
+
+fn tts_key(prefix: &str, suffix: &str) -> String {
+    format!("{prefix}_{suffix}")
+}
+
+/// Split ASR config parser: only ASR variables are required, so microphone
+/// setup is not blocked by missing TTS configuration.
+pub(crate) fn asr_config_from_lookup<F>(lookup: F) -> Result<AsrEngineConfig, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let engine = env_get(&lookup, ENV_ASR_ENGINE).unwrap_or_else(|| "whisper-cli".into());
+    match engine.to_ascii_lowercase().as_str() {
+        "whisper-cli" | "whisper" => Ok(AsrEngineConfig::WhisperCli {
+            program: PathBuf::from(env_required(&lookup, ENV_WHISPER_PROGRAM)?),
+            model: PathBuf::from(env_required(&lookup, ENV_WHISPER_MODEL)?),
+            args: parse_args(&lookup, ENV_WHISPER_ARGS)?,
+            timeout: parse_timeout(&lookup, ENV_WHISPER_TIMEOUT_MS, DEFAULT_WHISPER_TIMEOUT_MS)?,
+        }),
+        "http" => Ok(AsrEngineConfig::Http {
+            url: env_required(&lookup, ENV_ASR_URL)?,
+            model: env_get(&lookup, ENV_ASR_MODEL),
+            timeout: parse_timeout(&lookup, ENV_ASR_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)?,
+        }),
+        "jsonl" | "json-lines" | "json_lines" => Ok(AsrEngineConfig::JsonLines {
+            program: PathBuf::from(env_required(&lookup, ENV_ASR_PROGRAM)?),
+            args: parse_args(&lookup, ENV_ASR_ARGS)?,
+            model_path: env_get(&lookup, ENV_ASR_MODEL).map(PathBuf::from),
+            cwd: env_get(&lookup, ENV_ASR_CWD).map(PathBuf::from),
+            timeout: parse_timeout(&lookup, ENV_ASR_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)?,
+        }),
+        _ => Err(format!(
+            "{ENV_ASR_ENGINE} must be \"whisper-cli\", \"http\" or \"jsonl\", got {engine:?}"
+        )),
+    }
+}
+
+/// Split TTS config parser for one language prefix.
+pub(crate) fn tts_config_from_lookup<F>(
+    lookup: &F,
+    prefix: &str,
+    default_engine: &str,
+) -> Result<TtsEngineConfig, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let engine_key = tts_key(prefix, "ENGINE");
+    let engine = env_get(lookup, &engine_key).unwrap_or_else(|| default_engine.into());
+    match engine.to_ascii_lowercase().as_str() {
+        "http" => {
+            let url_key = tts_key(prefix, "URL");
+            let voice_key = tts_key(prefix, "VOICE");
+            let model_key = tts_key(prefix, "MODEL");
+            let timeout_key = tts_key(prefix, "TIMEOUT_MS");
+            Ok(TtsEngineConfig::Http {
+                url: env_required(lookup, &url_key)?,
+                voice: env_get(lookup, &voice_key),
+                model: env_get(lookup, &model_key),
+                timeout: parse_timeout(lookup, &timeout_key, DEFAULT_HTTP_TIMEOUT_MS)?,
+            })
+        }
+        "jsonl" | "json-lines" | "json_lines" => {
+            let program_key = tts_key(prefix, "PROGRAM");
+            let args_key = tts_key(prefix, "ARGS");
+            let model_key = tts_key(prefix, "MODEL");
+            let cwd_key = tts_key(prefix, "CWD");
+            let timeout_key = tts_key(prefix, "TIMEOUT_MS");
+            let rate_key = tts_key(prefix, "RAW_SAMPLE_RATE");
+            let out_key = tts_key(prefix, "OUT_DIR");
+            Ok(TtsEngineConfig::JsonLines {
+                program: PathBuf::from(env_required(lookup, &program_key)?),
+                args: parse_args(lookup, &args_key)?,
+                model_path: env_get(lookup, &model_key).map(PathBuf::from),
+                cwd: env_get(lookup, &cwd_key).map(PathBuf::from),
+                timeout: parse_timeout(lookup, &timeout_key, DEFAULT_HTTP_TIMEOUT_MS)?,
+                raw_sample_rate: parse_sample_rate(lookup, &rate_key)?,
+                out_dir: env_get(lookup, &out_key).map(PathBuf::from),
+            })
+        }
+        _ => Err(format!(
+            "{engine_key} must be \"http\" or \"jsonl\", got {engine:?}"
+        )),
     }
 }
 
@@ -124,6 +375,7 @@ pub struct SpeechService {
     tts_queue: Arc<Mutex<Option<Arc<SpeechQueue>>>>,
     tts_tx: Sender<TtsCommand>,
     tts_join: Mutex<Option<JoinHandle<()>>>,
+    mic_joins: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl SpeechService {
@@ -175,6 +427,7 @@ impl SpeechService {
             tts_queue,
             tts_tx,
             tts_join: Mutex::new(tts_join),
+            mic_joins: Mutex::new(Vec::new()),
         }
     }
 
@@ -231,9 +484,26 @@ impl SpeechService {
                     worker_handle,
                 );
             });
-        if spawned.is_err() {
-            clear_listen_handle(&self.listen, &handle);
-            return Err("failed to spawn microphone worker".into());
+        match spawned {
+            Ok(join) => {
+                if let Ok(mut joins) = self.mic_joins.lock() {
+                    let previous = std::mem::take(&mut *joins);
+                    let mut active = Vec::new();
+                    for old in previous {
+                        if old.is_finished() {
+                            let _ = old.join();
+                        } else {
+                            active.push(old);
+                        }
+                    }
+                    active.push(join);
+                    *joins = active;
+                }
+            }
+            Err(_) => {
+                clear_listen_handle(&self.listen, &handle);
+                return Err("failed to spawn microphone worker".into());
+            }
         }
         Ok(())
     }
@@ -285,11 +555,17 @@ impl SpeechService {
         Vec::new()
     }
 
-    /// Stop capture/playback and join the TTS worker so sidecars are reaped.
+    /// Stop capture/playback and join microphone + TTS workers so capture
+    /// streams/sidecars are released cleanly before process exit.
     pub fn shutdown(&mut self) {
         self.cancel_listening();
         let _ = self.playback.stop();
         let _ = self.tts_tx.send(TtsCommand::Shutdown);
+        if let Ok(mut joins) = self.mic_joins.lock() {
+            for join in joins.drain(..) {
+                let _ = join.join();
+            }
+        }
         if let Ok(mut guard) = self.tts_join.lock() {
             if let Some(join) = guard.take() {
                 let _ = join.join();
@@ -625,6 +901,50 @@ mod tests {
         }
     }
 
+    fn lookup_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key: &str| map.get(key).cloned()
+    }
+
+    #[test]
+    fn split_config_parsers_are_independent() {
+        // Only ASR env configured: mic config parses; TTS configs error
+        // independently naming their missing env var instead of blocking ASR.
+        let asr_only = lookup_map(&[
+            (ENV_WHISPER_PROGRAM, "/bin/whisper-cli"),
+            (ENV_WHISPER_MODEL, "/tmp/whisper.bin"),
+        ]);
+        let asr = asr_config_from_lookup(asr_only).unwrap();
+        assert!(matches!(asr, AsrEngineConfig::WhisperCli { .. }));
+        let en_err =
+            tts_config_from_lookup(&lookup_map(&[]), ENV_TTS_EN_PREFIX, "http").unwrap_err();
+        assert!(en_err.contains("SKY_SPEECH_TTS_EN_URL"), "{en_err}");
+        let fa_err =
+            tts_config_from_lookup(&lookup_map(&[]), ENV_TTS_FA_PREFIX, "jsonl").unwrap_err();
+        assert!(fa_err.contains("SKY_SPEECH_TTS_FA_PROGRAM"), "{fa_err}");
+
+        // Only TTS env configured: TTS parses; ASR error names missing var.
+        let tts_only = lookup_map(&[(
+            "SKY_SPEECH_TTS_EN_URL",
+            "http://127.0.0.1:9000/v1/audio/speech",
+        )]);
+        let en = tts_config_from_lookup(&tts_only, ENV_TTS_EN_PREFIX, "http").unwrap();
+        assert!(matches!(en, TtsEngineConfig::Http { .. }));
+        let asr_err = asr_config_from_lookup(lookup_map(&[])).unwrap_err();
+        assert!(asr_err.contains("SKY_SPEECH_WHISPER_PROGRAM"), "{asr_err}");
+    }
+
+    #[test]
+    fn unavailable_tts_reports_explicit_error() {
+        let tts = UnavailableTts::new("Persian TTS unavailable: missing config");
+        let err = tts.synthesize("سلام", &TtsOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("Persian TTS unavailable"));
+        assert_eq!(tts.name(), "unavailable");
+    }
+
     #[test]
     fn mic_requires_explicit_start_and_reports_missing_engine_error() {
         let provider = TestProvider {
@@ -834,5 +1154,35 @@ mod tests {
         // Another answer can still be enqueued after a failed one.
         let session2 = Session::new();
         service.speak("hello again", session2.current(), session2);
+    }
+
+    #[test]
+    fn shutdown_joins_mic_worker_and_stops_capture() {
+        let asr = Arc::new(FakeAsr::new());
+        let provider = TestProvider::ok(asr, Arc::new(FakeTts::new()));
+        let queue = EventQueue::new();
+        let capture = Arc::new(Mutex::new(FakeCapture::new(vec![AudioBlock::loud()])));
+        let capture_for_factory = capture.clone();
+        let mut service = SpeechService::with_deps(
+            Arc::new(provider),
+            Arc::new(FnCaptureFactory(move || {
+                Box::new(SharedCapture(capture_for_factory.clone())) as Box<dyn AudioCapture>
+            })),
+            Arc::new(FakePlayback::new()),
+            queue,
+            UiWake::none(),
+        );
+        let session = Session::new();
+        service
+            .start_listening(session.current(), session, None)
+            .unwrap();
+        assert!(wait_for(
+            || capture.lock().unwrap().start_count() == 1,
+            Duration::from_secs(2)
+        ));
+        service.shutdown();
+        // Shutdown joined the mic worker, so capture.stop already ran.
+        assert_eq!(capture.lock().unwrap().stop_count(), 1);
+        assert!(!service.is_listening());
     }
 }

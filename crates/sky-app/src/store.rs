@@ -6,11 +6,12 @@
 //! while the turn/epoch is current.
 
 use crate::i18n;
+use crate::services::model_ops::ModelOperationRunner;
 use crate::services::models::ModelServerStatus;
 use crate::services::speech::SpeechService;
 use crate::services::{
-    agent_settings, spawn_worker, AppEvent, EventQueue, ModelBackend, ModelInfo, ModelUiStatus,
-    SpeechScope, TurnEngine,
+    agent_settings, AppEvent, EventQueue, ModelBackend, ModelInfo, ModelUiStatus, SpeechScope,
+    TurnEngine, UiWake,
 };
 use crate::state::overlay::OverlayPaintMetrics;
 use crate::state::settings_state::{
@@ -21,7 +22,7 @@ use crate::state::{BarPhase, BarState, EscAction, History, OverlayState, ReviewS
 use sky_agent::{ApprovalDecision, OutcomeKind, TurnOutcome};
 use sky_core::config::LanguageSetting;
 use sky_core::{Language, ModelsConfig, Session, Settings};
-use sky_platform::PlatformDriver;
+use sky_platform::{DisplayGeometry, NormRect, PlatformDriver};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,6 +35,28 @@ pub enum ViewMode {
     Bar,
     Settings,
     Onboarding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarHideDecision {
+    Hide,
+    AlreadyHidden,
+    NotOverlapping,
+    Stale,
+    NoWindow,
+    NoGeometry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BarOverlapAction {
+    Hidden { turn_id: u64 },
+    Restored { turn_id: u64 },
+    RestoreSkippedStale,
+    SkippedNotOverlapping { turn_id: u64 },
+    SkippedStale { turn_id: u64 },
+    SkippedNoWindow { turn_id: u64 },
+    SkippedNoGeometry { turn_id: u64 },
+    AlreadyHidden { turn_id: u64 },
 }
 
 pub const SETTINGS_ROWS: usize = 10;
@@ -56,6 +79,7 @@ pub struct AppStore {
     pub engine: TurnEngine,
     pub model_info: ModelInfo,
     pub model_backend: Arc<dyn ModelBackend>,
+    pub model_ops: Option<ModelOperationRunner>,
     pub speech: SpeechService,
     pub mic_active: bool,
     pub speech_error: Option<String>,
@@ -72,6 +96,11 @@ pub struct AppStore {
     pub active_turn: u64,
     pub completed_turns: u64,
     pub last_turn_kind: Option<OutcomeKind>,
+    pub display: Option<DisplayGeometry>,
+    pub bar_window_present: bool,
+    pub bar_hidden_by_overlap: bool,
+    pub bar_user_hidden: bool,
+    pub bar_overlap_log: Vec<BarOverlapAction>,
 }
 
 impl AppStore {
@@ -87,7 +116,35 @@ impl AppStore {
         speech: SpeechService,
         queue: EventQueue,
     ) -> Self {
+        Self::new_with_wake(
+            settings,
+            settings_path,
+            models,
+            driver,
+            engine,
+            model_info,
+            model_backend,
+            speech,
+            queue,
+            UiWake::none(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_wake(
+        settings: Settings,
+        settings_path: PathBuf,
+        models: ModelsConfig,
+        driver: Arc<dyn PlatformDriver>,
+        engine: TurnEngine,
+        model_info: ModelInfo,
+        model_backend: Arc<dyn ModelBackend>,
+        speech: SpeechService,
+        queue: EventQueue,
+        wake: UiWake,
+    ) -> Self {
         let permissions = driver.permissions();
+        let display = driver.display_info().ok();
         let model_status =
             crate::services::models::initial_status_map(&models, model_backend.as_ref());
         let view = if settings.onboarding_done {
@@ -97,6 +154,11 @@ impl AppStore {
         };
         let onboarding_step = 0;
         let backend_online = model_info.configured;
+        let model_ops = Some(ModelOperationRunner::spawn(
+            model_backend.clone(),
+            queue.clone(),
+            wake,
+        ));
         Self {
             session: Session::new(),
             settings,
@@ -112,6 +174,7 @@ impl AppStore {
             engine,
             model_info,
             model_backend,
+            model_ops,
             speech,
             mic_active: false,
             speech_error: None,
@@ -128,6 +191,11 @@ impl AppStore {
             active_turn: 0,
             completed_turns: 0,
             last_turn_kind: None,
+            display,
+            bar_window_present: true,
+            bar_hidden_by_overlap: false,
+            bar_user_hidden: false,
+            bar_overlap_log: Vec::new(),
         }
     }
 
@@ -218,6 +286,147 @@ impl AppStore {
                     label: format!("Local · {}", self.settings.model_profile),
                 };
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Bar overlap hide/restore (foreground window applied by main)
+    // ------------------------------------------------------------------
+
+    /// Normalized logical rect of the capsule bar window on the primary
+    /// display, derived from the cached display geometry, persisted window
+    /// position and current desired size. `None` if geometry is unknown.
+    pub fn bar_norm_rect(&self) -> Option<NormRect> {
+        let display = self.display.as_ref()?;
+        if display.width == 0 || display.height == 0 {
+            return None;
+        }
+        let (w, h) = self.desired_window_size();
+        let ox = display.x as f32;
+        let oy = display.y as f32;
+        let dw = display.width as f32;
+        let dh = display.height as f32;
+        let x = match self.settings.window_x {
+            Some(x) => (x as f32).clamp(ox, (ox + dw - w).max(ox)),
+            None => ox + ((dw - w) / 2.0).max(0.0),
+        };
+        let y = match self.settings.window_y {
+            Some(y) => (y as f32).clamp(oy, (oy + dh - h).max(oy)),
+            None => oy + 12.0,
+        };
+        Some(NormRect {
+            x: ((x - ox) / dw * 1000.0).clamp(0.0, 1000.0),
+            y: ((y - oy) / dh * 1000.0).clamp(0.0, 1000.0),
+            w: (w / dw * 1000.0).clamp(0.0, 1000.0),
+            h: (h / dh * 1000.0).clamp(0.0, 1000.0),
+        })
+    }
+
+    fn rects_overlap(a: &NormRect, b: &NormRect) -> bool {
+        a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+    }
+
+    /// Decide whether the bar should hide for a worker target rect. Pure state
+    /// transition; the caller (foreground in production, store test harness in
+    /// unit tests) applies the window hide and then calls `mark_bar_hidden`.
+    pub fn decide_bar_hide(
+        &mut self,
+        turn_id: u64,
+        epoch: u64,
+        rect: NormRect,
+        window_live: bool,
+    ) -> BarHideDecision {
+        if turn_id != self.active_turn || !self.session.is_current(epoch) {
+            self.bar_overlap_log
+                .push(BarOverlapAction::SkippedStale { turn_id });
+            return BarHideDecision::Stale;
+        }
+        if self.bar_hidden_by_overlap {
+            self.bar_overlap_log
+                .push(BarOverlapAction::AlreadyHidden { turn_id });
+            return BarHideDecision::AlreadyHidden;
+        }
+        if !window_live || self.bar_user_hidden || !self.bar_window_present {
+            self.bar_overlap_log
+                .push(BarOverlapAction::SkippedNoWindow { turn_id });
+            return BarHideDecision::NoWindow;
+        }
+        let Some(bar_rect) = self.bar_norm_rect() else {
+            self.bar_overlap_log
+                .push(BarOverlapAction::SkippedNoGeometry { turn_id });
+            return BarHideDecision::NoGeometry;
+        };
+        if !Self::rects_overlap(&rect, &bar_rect) {
+            self.bar_overlap_log
+                .push(BarOverlapAction::SkippedNotOverlapping { turn_id });
+            return BarHideDecision::NotOverlapping;
+        }
+        crate::services::log::log_event(
+            "bar_overlap",
+            serde_json::json!({
+                "action": "overlap",
+                "turn": turn_id,
+                "target": [rect.x, rect.y, rect.w, rect.h],
+                "bar": [bar_rect.x, bar_rect.y, bar_rect.w, bar_rect.h],
+            }),
+        );
+        BarHideDecision::Hide
+    }
+
+    pub fn mark_bar_hidden(&mut self, turn_id: u64) {
+        self.bar_hidden_by_overlap = true;
+        self.bar_window_present = false;
+        self.bar_overlap_log
+            .push(BarOverlapAction::Hidden { turn_id });
+        crate::services::log::log_event(
+            "bar_overlap",
+            serde_json::json!({"action": "hidden", "turn": turn_id}),
+        );
+    }
+
+    /// True when a bar hidden due to overlap should be restored now. If the
+    /// user explicitly hid the bar, clear the overlap flag without showing it.
+    pub fn decide_bar_restore(&mut self, turn_id: u64) -> bool {
+        if !self.bar_hidden_by_overlap {
+            self.bar_overlap_log
+                .push(BarOverlapAction::RestoreSkippedStale);
+            return false;
+        }
+        if self.bar_user_hidden {
+            self.bar_hidden_by_overlap = false;
+            self.bar_overlap_log
+                .push(BarOverlapAction::RestoreSkippedStale);
+            return false;
+        }
+        let _ = turn_id;
+        true
+    }
+
+    pub fn mark_bar_restored(&mut self, turn_id: u64) {
+        self.bar_hidden_by_overlap = false;
+        self.bar_window_present = true;
+        self.bar_overlap_log
+            .push(BarOverlapAction::Restored { turn_id });
+        crate::services::log::log_event(
+            "bar_overlap",
+            serde_json::json!({"action": "restored", "turn": turn_id}),
+        );
+    }
+
+    pub fn set_bar_window_present(&mut self, present: bool) {
+        self.bar_window_present = present;
+        if !present {
+            self.bar_hidden_by_overlap = false;
+        }
+    }
+
+    pub fn set_bar_user_hidden(&mut self, hidden: bool) {
+        self.bar_user_hidden = hidden;
+        if hidden {
+            self.bar_window_present = false;
+            self.bar_hidden_by_overlap = false;
+        } else {
+            self.bar_window_present = true;
         }
     }
 
@@ -333,6 +542,7 @@ impl AppStore {
                 self.engine.reset();
                 self.history.reset_browse();
                 self.input_draft.clear();
+                self.set_bar_user_hidden(true);
                 crate::services::log::log_event(
                     "bar_hide",
                     serde_json::json!({"source": "escape"}),
@@ -738,6 +948,44 @@ impl AppStore {
                 }
                 true
             }
+            AppEvent::BarOverlapHide {
+                turn_id,
+                epoch,
+                rect,
+                reply,
+            } => {
+                let live = self.bar_window_present;
+                let decision = self.decide_bar_hide(turn_id, epoch, rect, live);
+                match decision {
+                    BarHideDecision::Hide => {
+                        self.mark_bar_hidden(turn_id);
+                        reply.complete(true);
+                        true
+                    }
+                    BarHideDecision::AlreadyHidden => {
+                        reply.complete(true);
+                        false
+                    }
+                    _ => {
+                        reply.complete(false);
+                        false
+                    }
+                }
+            }
+            AppEvent::BarOverlapRestore {
+                turn_id,
+                epoch: _,
+                reply,
+            } => {
+                if self.decide_bar_restore(turn_id) {
+                    self.mark_bar_restored(turn_id);
+                    reply.complete(true);
+                    true
+                } else {
+                    reply.complete(false);
+                    false
+                }
+            }
             AppEvent::ShutdownComplete { ok, .. } => {
                 crate::services::log::log_event("shutdown_complete", serde_json::json!({"ok": ok}));
                 false
@@ -1018,20 +1266,9 @@ impl AppStore {
         };
         if loaded_mismatch {
             self.model_operation = Some(("Stopping model for profile switch…".into(), true));
-            let queue = self.queue.clone();
-            let backend = self.model_backend.clone();
-            spawn_worker(queue, move || match backend.stop() {
-                Ok(msg) => AppEvent::ModelOperation {
-                    message: format!("{msg} · profile switched to {profile}"),
-                    ok: true,
-                    refresh_status: true,
-                },
-                Err(e) => AppEvent::ModelOperation {
-                    message: e,
-                    ok: false,
-                    refresh_status: true,
-                },
-            });
+            if let Some(ops) = &self.model_ops {
+                ops.stop_for_profile_switch(profile.clone());
+            }
         } else {
             self.model_operation = None;
         }
@@ -1168,41 +1405,12 @@ impl AppStore {
                 .insert(id.clone(), ModelUiStatus::Downloading);
         }
         self.model_operation = Some(("Starting download…".into(), true));
-        let queue = self.queue.clone();
-        let backend = self.model_backend.clone();
-        let models = self.models.clone();
-        spawn_worker(queue.clone(), move || {
-            let mut errors = Vec::new();
-            let mut successes = Vec::new();
-            for id in &pending {
-                let mut last_percent: Option<u64> = None;
-                let mut progress = |done: u64, total: u64| {
-                    let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0);
-                    if last_percent != Some(pct) {
-                        last_percent = Some(pct);
-                        queue.push(AppEvent::ModelProgress {
-                            model_id: id.clone(),
-                            done,
-                            total,
-                        });
-                    }
-                };
-                match backend.download(id, &models, Some(&mut progress)) {
-                    Ok(message) => successes.push(message),
-                    Err(e) => errors.push(e),
-                }
-            }
-            let (message, ok) = if errors.is_empty() {
-                (successes.join(" · "), true)
-            } else {
-                (errors.join(" · "), false)
-            };
-            AppEvent::ModelOperation {
-                message,
-                ok,
-                refresh_status: true,
-            }
-        });
+        if let Some(ops) = &self.model_ops {
+            ops.download(self.models.clone(), pending.clone());
+        } else {
+            self.model_operation = Some(("Model operation worker unavailable".into(), false));
+            return true;
+        }
         crate::services::log::log_event(
             "model_download_requested",
             serde_json::json!({"count": pending_count, "profile": profile_id}),
@@ -1224,24 +1432,11 @@ impl AppStore {
             return true;
         }
         self.model_operation = Some(("Starting local model…".into(), true));
-        let queue = self.queue.clone();
-        let backend = self.model_backend.clone();
-        let models = self.models.clone();
-        let profile = profile_id.clone();
-        spawn_worker(queue, move || {
-            match backend.load_profile(&profile, &models) {
-                Ok(msg) => AppEvent::ModelOperation {
-                    message: msg,
-                    ok: true,
-                    refresh_status: true,
-                },
-                Err(e) => AppEvent::ModelOperation {
-                    message: e,
-                    ok: false,
-                    refresh_status: true,
-                },
-            }
-        });
+        if let Some(ops) = &self.model_ops {
+            ops.load_profile(profile_id, self.models.clone());
+        } else {
+            self.model_operation = Some(("Model operation worker unavailable".into(), false));
+        }
         true
     }
 
@@ -1258,20 +1453,12 @@ impl AppStore {
             ));
             return true;
         }
-        let queue = self.queue.clone();
-        let backend = self.model_backend.clone();
-        spawn_worker(queue, move || match backend.stop() {
-            Ok(msg) => AppEvent::ModelOperation {
-                message: msg,
-                ok: true,
-                refresh_status: true,
-            },
-            Err(e) => AppEvent::ModelOperation {
-                message: e,
-                ok: false,
-                refresh_status: true,
-            },
-        });
+        self.model_operation = Some(("Stopping model server…".into(), true));
+        if let Some(ops) = &self.model_ops {
+            ops.stop();
+        } else {
+            self.model_operation = Some(("Model operation worker unavailable".into(), false));
+        }
         true
     }
 
@@ -1327,20 +1514,22 @@ impl AppStore {
         self.stop_internal(Instant::now(), cx);
     }
 
-    /// Stop local speech/model work before the app exits. Returns the model
-    /// backend handle so the caller can stop/reap the server on a background
-    /// thread before quitting the process.
-    pub fn shutdown_for_quit(&mut self) -> Arc<dyn ModelBackend> {
+    /// Stop local speech/model work before the app exits. Returns the
+    /// serialized model operation runner so the caller can shut it down (active
+    /// op finish, queued ops skipped, backend stopped, worker joined) on a
+    /// background thread before quitting the process.
+    pub fn shutdown_for_quit(&mut self) -> Option<ModelOperationRunner> {
         self.session.bump();
         self.mic_active = false;
         self.review.cancel();
         self.engine.cancel_approval();
         self.speech.shutdown();
-        self.model_backend.clone()
+        self.model_ops.take()
     }
 
     pub fn set_window_hidden_state(&mut self, cx: &mut gpui::Context<Self>) {
         self.stop_internal(Instant::now(), cx);
+        self.set_bar_user_hidden(true);
         self.input_draft.clear();
     }
 }
@@ -1361,7 +1550,7 @@ mod tests {
     use sky_core::Action;
     use sky_core::Settings;
     use sky_model::{ChatModel, ChatRequest, ChatResponse, FakeChatModel, FakeReply};
-    use sky_platform::{FakeDriver, Frame, RecordedAction};
+    use sky_platform::{DisplayGeometry, FakeDriver, Frame, RecordedAction};
     use sky_speech::{
         AsrEngine, AudioBlock, AudioCapture, FakeAsr, FakePlayback, FakeTts, PcmAudio, SpeechError,
         TtsEngine,
@@ -1702,6 +1891,50 @@ mod tests {
         assert!(store.review.approve_once(1_600).is_err());
     }
 
+    #[derive(Default)]
+    struct TestGate {
+        state: Mutex<(bool, bool)>,
+        cv: std::sync::Condvar,
+    }
+
+    impl TestGate {
+        fn mark_started(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.0 = true;
+            self.cv.notify_all();
+        }
+
+        fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut state = self.state.lock().unwrap();
+            while !state.0 {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (guard, _) = self
+                    .cv
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = guard;
+            }
+            true
+        }
+
+        fn wait(&self) {
+            let mut state = self.state.lock().unwrap();
+            while !state.1 {
+                state = self.cv.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.1 = true;
+            self.cv.notify_all();
+        }
+    }
+
     struct FakeModelBackend {
         downloaded: AtomicBool,
         endpoint: Mutex<Option<crate::services::models::ModelEndpoint>>,
@@ -1709,6 +1942,8 @@ mod tests {
         selected: Mutex<Vec<String>>,
         download_calls: Mutex<usize>,
         stop_calls: Mutex<usize>,
+        ops: Mutex<Vec<String>>,
+        load_gate: Mutex<Option<Arc<TestGate>>>,
     }
 
     impl FakeModelBackend {
@@ -1720,7 +1955,21 @@ mod tests {
                 selected: Mutex::new(Vec::new()),
                 download_calls: Mutex::new(0),
                 stop_calls: Mutex::new(0),
+                ops: Mutex::new(Vec::new()),
+                load_gate: Mutex::new(None),
             }
+        }
+
+        fn set_load_gate(&self, gate: Arc<TestGate>) {
+            *self.load_gate.lock().unwrap() = Some(gate);
+        }
+
+        fn ops(&self) -> Vec<String> {
+            self.ops.lock().unwrap().clone()
+        }
+
+        fn clear_ops(&self) {
+            self.ops.lock().unwrap().clear();
         }
     }
 
@@ -1742,6 +1991,10 @@ mod tests {
             _cfg: &ModelsConfig,
             progress: Option<&mut dyn FnMut(u64, u64)>,
         ) -> Result<String, String> {
+            self.ops
+                .lock()
+                .unwrap()
+                .push(format!("download:{model_id}"));
             *self.download_calls.lock().unwrap() += 1;
             if let Some(cb) = progress {
                 cb(512, 1024);
@@ -1751,26 +2004,43 @@ mod tests {
             Ok(format!("Downloaded {model_id}: verified"))
         }
 
-        fn load_profile(&self, _profile_id: &str, _cfg: &ModelsConfig) -> Result<String, String> {
+        fn load_profile(&self, profile_id: &str, cfg: &ModelsConfig) -> Result<String, String> {
+            self.ops
+                .lock()
+                .unwrap()
+                .push(format!("load-start:{profile_id}"));
+            if let Some(gate) = self.load_gate.lock().unwrap().clone() {
+                gate.mark_started();
+                gate.wait();
+            }
             if !self.downloaded.load(Ordering::SeqCst) {
                 return Err("model files missing".into());
             }
+            let model_id = cfg
+                .profiles
+                .get(profile_id)
+                .and_then(|p| cfg.profile_model_ids(p).into_iter().next())
+                .unwrap_or_else(|| "lfm3_vl_2b".into());
+            let port = if model_id == "lfm3_vl_2b" { 4242 } else { 4243 };
+            let url = format!("http://127.0.0.1:{port}/v1");
             let endpoint = crate::services::models::ModelEndpoint {
-                model_id: "lfm3_vl_2b".into(),
-                url: "http://127.0.0.1:4242/v1".into(),
-                port: 4242,
+                model_id: model_id.clone(),
+                url: url.clone(),
+                port,
             };
             *self.endpoint.lock().unwrap() = Some(endpoint);
             *self.status.lock().unwrap() = ModelServerStatus::Ready {
-                model_id: "lfm3_vl_2b".into(),
-                port: 4242,
-                url: "http://127.0.0.1:4242/v1".into(),
+                model_id: model_id.clone(),
+                port,
+                url: url.clone(),
                 pid: 999,
             };
-            Ok("Model 'lfm3_vl_2b' ready at http://127.0.0.1:4242/v1 (pid 999)".into())
+            self.ops.lock().unwrap().push(format!("load:{profile_id}"));
+            Ok(format!("Model '{model_id}' ready at {url} (pid 999)"))
         }
 
         fn stop(&self) -> Result<String, String> {
+            self.ops.lock().unwrap().push("stop".into());
             *self.stop_calls.lock().unwrap() += 1;
             *self.endpoint.lock().unwrap() = None;
             *self.status.lock().unwrap() = ModelServerStatus::Unloaded;
@@ -1908,6 +2178,225 @@ mod tests {
         assert!(!store.backend_online);
         assert!(store.backend_chip().contains("offline"));
         assert!(store.model_server_status_label().contains("Not loaded"));
+    }
+
+    #[test]
+    fn profile_switch_stop_then_immediate_load_is_serialized() {
+        let backend = Arc::new(FakeModelBackend::new());
+        backend.downloaded.store(true, Ordering::SeqCst);
+        let models = ModelsConfig::embedded().unwrap();
+        backend.load_profile("linux_fast", &models).unwrap();
+        backend.clear_ops();
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let (mut store, _driver) = build_store(
+            offline_fake(),
+            true,
+            settings,
+            backend.clone() as Arc<dyn ModelBackend>,
+            speech,
+            queue,
+        );
+        store.backend_online = true;
+        store.settings.model_profile = "linux_bilingual".into();
+        store.on_profile_changed();
+        // Queue a load immediately after the profile-switch stop request.
+        assert!(store.settings_load_profile_internal("linux_bilingual".into()));
+        pump_until(&mut store, |s| {
+            matches!(
+                s.model_backend.server_status(),
+                ModelServerStatus::Ready { ref model_id, .. } if model_id == "qwen3_5_4b"
+            ) && s.backend_chip().contains("4243")
+        });
+        let ops = backend.ops();
+        assert_eq!(ops[0], "stop", "{ops:?}");
+        assert_eq!(ops[1], "load-start:linux_bilingual", "{ops:?}");
+        assert_eq!(ops[2], "load:linux_bilingual", "{ops:?}");
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 1);
+        assert!(store.backend_online);
+        assert!(
+            store.backend_chip().contains("4243"),
+            "{}",
+            store.backend_chip()
+        );
+        assert!(store.model_server_status_label().contains("qwen3_5_4b"));
+    }
+
+    #[test]
+    fn queued_stop_waits_for_inflight_load_without_racing() {
+        let backend = Arc::new(FakeModelBackend::new());
+        backend.downloaded.store(true, Ordering::SeqCst);
+        let gate = Arc::new(TestGate::default());
+        backend.set_load_gate(gate.clone());
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let (mut store, _driver) = build_store(
+            offline_fake(),
+            true,
+            settings,
+            backend.clone() as Arc<dyn ModelBackend>,
+            speech,
+            queue,
+        );
+        assert!(store.settings_load_profile_internal("linux_fast".into()));
+        assert!(gate.wait_started(Duration::from_secs(2)));
+        assert!(store.settings_stop_model_internal());
+        // Stop stays queued behind the blocked load; no concurrent backend call.
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(backend.ops(), vec!["load-start:linux_fast".to_string()]);
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 0);
+        gate.release();
+        pump_until(&mut store, |s| {
+            s.model_operation
+                .as_ref()
+                .map(|(m, ok)| *ok && m.contains("stopped"))
+                .unwrap_or(false)
+        });
+        assert_eq!(
+            backend.ops(),
+            vec![
+                "load-start:linux_fast".to_string(),
+                "load:linux_fast".to_string(),
+                "stop".to_string()
+            ]
+        );
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 1);
+        assert!(backend.endpoint().is_none());
+        assert!(!store.backend_online);
+    }
+
+    #[test]
+    fn shutdown_for_quit_shuts_down_serialized_model_runner() {
+        let backend = Arc::new(FakeModelBackend::new());
+        backend.downloaded.store(true, Ordering::SeqCst);
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let (mut store, _driver) = build_store(
+            offline_fake(),
+            true,
+            settings,
+            backend.clone() as Arc<dyn ModelBackend>,
+            speech,
+            queue,
+        );
+        let runner = store.shutdown_for_quit();
+        assert!(runner.is_some());
+        assert!(store.model_ops.is_none());
+        let result = runner.unwrap().shutdown().unwrap();
+        assert!(result.contains("stopped") || result.contains("No model server"));
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn bar_overlap_hides_before_pointer_action_and_restores_after() {
+        let fake = fake_chat(vec![
+            FakeReply::text(
+                serde_json::json!({
+                    "steps": [{"action": "click", "x": 500, "y": 40}]
+                })
+                .to_string(),
+            ),
+            FakeReply::text(serde_json::json!({"answer": "Clicked."}).to_string()),
+        ]);
+        let (mut store, driver) = store_with_chat(fake.clone(), true);
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        store.display = Some(DisplayGeometry::new(0, 0, 1920, 1080, 1.0));
+        store.settings.window_x = None;
+        store.settings.window_y = None;
+        let bar_rect = store.bar_norm_rect().unwrap();
+        assert!(bar_rect.y < 80.0 && bar_rect.x < 500.0 && bar_rect.x + bar_rect.w > 500.0);
+        store.submit_text_no_cx("click the Save button");
+        pump_until(&mut store, |s| s.review.is_pending());
+        assert!(store.review_activate_internal());
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert_eq!(
+            driver.actions(),
+            vec![RecordedAction::Click {
+                kind: sky_platform::ClickKind::Left,
+                at: Some((500, 40))
+            }]
+        );
+        assert!(store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::Hidden { .. })));
+        assert!(store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::Restored { .. })));
+        assert!(!store.bar_hidden_by_overlap);
+        assert!(store.bar_window_present);
+    }
+
+    #[test]
+    fn bar_overlap_error_and_non_overlapping_action_still_restore_and_skip() {
+        // Non-overlapping click: no hide/restore, recorded skip.
+        let fake = fake_chat(vec![
+            FakeReply::text(
+                serde_json::json!({
+                    "steps": [{"action": "click", "x": 500, "y": 500}]
+                })
+                .to_string(),
+            ),
+            FakeReply::text(serde_json::json!({"answer": "Clicked."}).to_string()),
+        ]);
+        let (mut store, driver) = store_with_chat(fake, true);
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        store.display = Some(DisplayGeometry::new(0, 0, 1920, 1080, 1.0));
+        store.submit_text_no_cx("click the Save button");
+        pump_until(&mut store, |s| s.review.is_pending());
+        assert!(store.review_activate_internal());
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert!(store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::SkippedNotOverlapping { .. })));
+        assert!(!store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::Hidden { .. })));
+
+        // Driver error after overlap hide still restores the bar.
+        let fake = fake_chat(vec![FakeReply::text(
+            serde_json::json!({
+                "steps": [{"action": "click", "x": 500, "y": 40}]
+            })
+            .to_string(),
+        )]);
+        let (mut store, driver) = store_with_chat(fake, true);
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        driver.fail_input(Some("input denied"));
+        driver.set_pointer(500.0, 40.0);
+        store.display = Some(DisplayGeometry::new(0, 0, 1920, 1080, 1.0));
+        store.submit_text_no_cx("click the Save button");
+        pump_until(&mut store, |s| s.review.is_pending());
+        assert!(store.review_activate_internal());
+        pump_until(&mut store, |s| s.completed_turns >= 1);
+        assert!(store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::Hidden { .. })));
+        assert!(store
+            .bar_overlap_log
+            .iter()
+            .any(|a| matches!(a, BarOverlapAction::Restored { .. })));
+        assert!(!store.bar_hidden_by_overlap);
+        assert!(store.bar_window_present);
+        assert!(store.bar.error.to_lowercase().contains("input denied"));
     }
 
     #[test]

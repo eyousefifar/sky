@@ -1,0 +1,18 @@
+Cilla Lite Persian TTS — CC-BY-NC-4.0 warning
+=============================================
+
+Cilla Lite Persian TTS is licensed under Creative Commons
+Attribution-NonCommercial 4.0 International (CC-BY-NC-4.0).
+
+- Non-commercial / personal use only. Commercial use or commercial
+  redistribution requires a separate license from the rights holder.
+- Attribution is required; indicate if changes were made.
+- Cilla is a machine-specific, supervised JSONL sidecar (Python permitted
+  only as an optional sidecar behind the TtsEngine trait). It is NOT bundled
+  in the default app package and must not be enabled by default in commercial
+  builds.
+- License text: https://creativecommons.org/licenses/by-nc/4.0/
+
+Surface this warning in the app's about/licenses view whenever the Cilla
+sidecar is configured or selected (see docs/open-questions.md OQ-MODEL-4 /
+OQ-SPEECH-2).

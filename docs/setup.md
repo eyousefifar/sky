@@ -34,6 +34,14 @@ facts (what is installed/downloaded on this box) live in `STATE.md`.
 | `SKY_SPEECH_*` | ASR/TTS engine config/factory keys (see `docs/contracts/speech.md` R-SPEECH-7) | unset (explicit config required) |
 | `SKY_LIVE` | Gate live tests | unset |
 
+## Setup helper & packaging
+
+`scripts/setup.sh --help` / `scripts/setup.sh --check` validates toolchain/dev packages,
+uses the local sysroot workaround when needed, builds, checks probe, and prints explicit
+model-download commands (never downloads silently). Packaging/install/license notes are in
+`packaging/README.md` and `packaging/licenses/`; live speech command references are in
+`eval/speech_live/run_live_speech.sh`.
+
 ## Build & verify
 
 ```bash

@@ -58,8 +58,10 @@ bump session and return Denied; model cannot self-confirm) → execute via drive
 host; check epoch after each action; collect executed actions. If any step mutates state:
 capture fresh frame, compare hash to previous frame, set `screen_changed` + observation
 ("changed…" / "unchanged, do not repeat failing action…"), continue next round with fresh
-frame. Non-mutating steps continue. Exceeding `max_rounds` → explicit error. Stop/takeover
-cancel via epoch.
+frame. Non-mutating steps continue. Before executing a batch, if it is identical to the
+previous round's batch and contains a mutating action, do not execute it again (treat as
+completion with current answer/actions) to prevent toggle/click loops. Exceeding
+`max_rounds` → explicit error. Stop/takeover cancel via epoch.
 
 ## R-AGENT-4 Guard/approval (`Guard`)
 
@@ -87,8 +89,11 @@ action execution, pointer checks use `moved_during_action` (pre/post and around 
 abortable waits stop promptly on epoch/takeover. Before pointer target actions (`move`,
 clicks with coords), compute a small target rect around point (`point_rect` clamped
 0..990) and call `TurnHost::hide_if_overlapping`; restore bar after action/error/abort.
-Remaining target: key/focus takeover where platform allows and wiring `sky-app` host hooks
-to real bar hide/restore/focus behavior (`OQ-AGENT-1`, `A-TAKEOVER`).
+`sky-app`'s production TurnHost forwards hide/restore requests to the foreground via
+events (bounded wait) and reopens the bar focus-neutrally. Remaining target: key/focus
+takeover where platform allows and live COSMIC focus/no-steal smoke (`OQ-AGENT-1`,
+`A-TAKEOVER`). After a mutating batch, wait a short settle interval (~60 ms) before the
+fresh verification frame so repaint/compositor updates are visible.
 
 ## R-AGENT-7 Production integration rule
 

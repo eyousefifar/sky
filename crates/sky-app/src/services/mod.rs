@@ -6,11 +6,12 @@
 
 pub mod events;
 pub mod log;
+pub mod model_ops;
 pub mod models;
 pub mod speech;
 pub mod turns;
 
-pub use events::{spawn_worker, AppEvent, EventQueue, SpeechScope};
+pub use events::{AppEvent, EventQueue, SpeechScope};
 pub use models::{LocalModelBackend, ModelBackend, ModelUiStatus};
 pub use speech::SpeechService;
 #[cfg(all(test, feature = "test-support"))]

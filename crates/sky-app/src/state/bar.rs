@@ -34,6 +34,7 @@ pub struct BarState {
     pub status: String,
     pub answer: String,
     pub error: String,
+    escape_stopped: bool,
     last_esc: Option<Instant>,
 }
 
@@ -50,6 +51,7 @@ impl BarState {
             status: String::new(),
             answer: String::new(),
             error: String::new(),
+            escape_stopped: false,
             last_esc: None,
         }
     }
@@ -59,6 +61,7 @@ impl BarState {
     }
 
     pub fn set_idle(&mut self, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Idle;
         self.status = status.into();
         self.answer.clear();
@@ -66,6 +69,7 @@ impl BarState {
     }
 
     pub fn begin_listening(&mut self, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Listening;
         self.status = status.into();
         self.answer.clear();
@@ -73,6 +77,7 @@ impl BarState {
     }
 
     pub fn begin_thinking(&mut self, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Thinking;
         self.status = status.into();
         self.answer.clear();
@@ -80,6 +85,7 @@ impl BarState {
     }
 
     pub fn answer(&mut self, text: impl Into<String>, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Answer;
         self.answer = text.into();
         self.status = status.into();
@@ -87,6 +93,7 @@ impl BarState {
     }
 
     pub fn error(&mut self, text: impl Into<String>, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Error;
         self.error = text.into();
         self.status = status.into();
@@ -94,6 +101,7 @@ impl BarState {
     }
 
     pub fn pause(&mut self, status: impl Into<String>) {
+        self.escape_stopped = false;
         self.phase = BarPhase::Paused;
         self.status = status.into();
         self.answer.clear();
@@ -104,6 +112,7 @@ impl BarState {
     /// active or a result was visible.
     pub fn stop(&mut self, now: Instant, status: impl Into<String>) -> bool {
         let was_active = self.phase != BarPhase::Idle;
+        self.escape_stopped = false;
         self.phase = BarPhase::Idle;
         self.status = status.into();
         self.answer.clear();
@@ -116,6 +125,7 @@ impl BarState {
     /// second Esc within one second hides the bar.
     pub fn escape(&mut self, now: Instant, has_review: bool) -> EscAction {
         if has_review {
+            self.escape_stopped = false;
             self.phase = BarPhase::Idle;
             self.status = String::new();
             self.answer.clear();
@@ -125,14 +135,16 @@ impl BarState {
         }
         match self.phase {
             BarPhase::Listening | BarPhase::Thinking => {
+                self.escape_stopped = true;
                 self.phase = BarPhase::Idle;
-                self.status = "Stopped".into();
+                self.status = String::new();
                 self.answer.clear();
                 self.error.clear();
                 self.last_esc = Some(now);
                 EscAction::Stopped
             }
             BarPhase::Answer | BarPhase::Error | BarPhase::Paused => {
+                self.escape_stopped = false;
                 self.phase = BarPhase::Idle;
                 self.status = String::new();
                 self.answer.clear();
@@ -151,6 +163,12 @@ impl BarState {
                 EscAction::ArmedHide
             }
         }
+    }
+
+    /// True when Esc stopped busy work and the localized `Stopped` label
+    /// should be rendered while `status` is empty.
+    pub fn was_escape_stopped(&self) -> bool {
+        self.escape_stopped
     }
 
     pub fn clear_escape_arm(&mut self) {
@@ -312,6 +330,11 @@ mod tests {
         b.begin_thinking("Thinking locally…");
         assert_eq!(b.escape(t0, false), EscAction::Stopped);
         assert_eq!(b.phase, BarPhase::Idle);
+        assert!(b.status.is_empty());
+        assert!(b.was_escape_stopped());
+        let mut other = BarState::new();
+        other.begin_listening("Listening…");
+        assert!(!other.was_escape_stopped());
         // Immediate second Esc hides.
         assert_eq!(
             b.escape(t0 + Duration::from_millis(100), false),

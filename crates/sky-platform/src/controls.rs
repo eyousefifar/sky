@@ -20,6 +20,7 @@ pub enum ControlRole {
     Checkbox,
     MenuItem,
     Switch,
+    TextField,
 }
 
 impl ControlRole {
@@ -32,6 +33,7 @@ impl ControlRole {
             ControlRole::Checkbox => "checkbox",
             ControlRole::MenuItem => "menuitem",
             ControlRole::Switch => "switch",
+            ControlRole::TextField => "textfield",
         }
     }
 
@@ -44,6 +46,7 @@ impl ControlRole {
             "checkbox" => Some(ControlRole::Checkbox),
             "menuitem" => Some(ControlRole::MenuItem),
             "switch" => Some(ControlRole::Switch),
+            "textfield" => Some(ControlRole::TextField),
             _ => None,
         }
     }
@@ -57,6 +60,7 @@ impl ControlRole {
             ControlRole::Checkbox,
             ControlRole::MenuItem,
             ControlRole::Switch,
+            ControlRole::TextField,
         ]
     }
 }
@@ -566,8 +570,11 @@ mod tests {
             assert!(ControlRole::allowed().contains(role));
         }
         assert_eq!(ControlRole::parse("Button"), None);
-        assert_eq!(ControlRole::parse("textfield"), None);
-        assert_eq!(ControlRole::allowed().len(), 7);
+        assert_eq!(
+            ControlRole::parse("textfield"),
+            Some(ControlRole::TextField)
+        );
+        assert_eq!(ControlRole::allowed().len(), 8);
     }
 
     #[test]

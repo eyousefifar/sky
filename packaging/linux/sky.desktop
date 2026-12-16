@@ -1,9 +1,14 @@
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=sky
-Comment=Private local desktop copilot
+GenericName=Local Desktop Copilot
+Comment=Private local-first desktop copilot for voice and text commands
 Exec=sky
+TryExec=sky
 Icon=sky
 Terminal=false
 Categories=Utility;Accessibility;
+Keywords=copilot;assistant;accessibility;voice;automation;
 StartupNotify=false
+StartupWMClass=sky

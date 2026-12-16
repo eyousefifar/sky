@@ -2,9 +2,62 @@
 
 use crate::state::overlay::OverlayUpdate;
 use sky_agent::{PendingAction, TurnOutcome};
+use sky_platform::NormRect;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::fmt;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// One-shot reply for a foreground window command (bar overlap hide/restore).
+#[derive(Default)]
+pub struct BarReply {
+    state: Mutex<Option<bool>>,
+    cv: Condvar,
+}
+
+impl fmt::Debug for BarReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let done = self.state.lock().map(|s| s.is_some()).unwrap_or(false);
+        f.debug_struct("BarReply").field("done", &done).finish()
+    }
+}
+
+impl BarReply {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn complete(&self, value: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.is_none() {
+                *state = Some(value);
+            }
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn wait(&self, timeout: Duration) -> Option<bool> {
+        let Ok(state) = self.state.lock() else {
+            return None;
+        };
+        let deadline = Instant::now() + timeout;
+        let mut state = state;
+        loop {
+            if let Some(value) = *state {
+                return Some(value);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (guard, _) = self
+                .cv
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            state = guard;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechScope {
@@ -65,6 +118,22 @@ pub enum AppEvent {
     },
     /// Background shutdown cleanup finished (model server stopped, etc.).
     ShutdownComplete { ok: bool, message: String },
+    /// Worker TurnHost requests a foreground bar-overlap check; the foreground
+    /// computes overlap using the actual bar/window state, hides the bar when
+    /// needed, then replies with true (hidden) or false (no-op/stale).
+    BarOverlapHide {
+        turn_id: u64,
+        epoch: u64,
+        rect: NormRect,
+        reply: Arc<BarReply>,
+    },
+    /// Worker TurnHost finished an action/error/abort and asks the foreground
+    /// to restore a bar hidden for overlap without stealing focus.
+    BarOverlapRestore {
+        turn_id: u64,
+        epoch: u64,
+        reply: Arc<BarReply>,
+    },
 }
 
 #[derive(Clone, Default)]

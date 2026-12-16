@@ -1,0 +1,13 @@
+tiny-ava v2 — CC-BY-4.0 note
+============================
+
+tiny-ava v2 (8.2M ONNX bilingual English/Persian TTS) is a candidate engine
+tracked in docs/open-questions.md OQ-MODEL-4 and is not bundled or selected by
+default.
+
+License: Creative Commons Attribution 4.0 International (CC-BY-4.0),
+https://creativecommons.org/licenses/by/4.0/ .
+
+If tiny-ava is later adopted and redistributed, include attribution to its
+authors, link to the license, and indicate any modifications. Verify the
+upstream model card/license before shipping.

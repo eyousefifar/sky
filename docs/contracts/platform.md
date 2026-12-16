@@ -67,8 +67,9 @@ X11 EWMH has no active window. Known limits: toolkits with accessibility disable
 no tree; Wayland-native GTK reports window-local extents `(0,0)` (X11/XWayland GTK reports
 screen-global extents); multi-monitor primary-geometry mismatch can filter controls.
 
-Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch (only
-these are kept). `from_snapshot` caps input at `MAX_SNAPSHOT_CONTROLS=128`, drops empty
+Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch,
+textfield (labels/centers only; editable values are never shared). `from_snapshot` caps
+input at `MAX_SNAPSHOT_CONTROLS=128`, drops empty
 id/window, invalid/non-finite bounds, controls <3 px or outside display bounds; redacts
 labels via `clean_name` (`MAX_NAME_CHARS=96`): reject control/format chars, secrets
 (`sk-`, `ghp_/gho_/ghu_/ghs_/ghr_`, `xox[baprs]-`, `bearer`, `otp`), emails/URLs/
@@ -117,6 +118,16 @@ current app status in `STATE.md`). No secrets/pixels in probe/log output.
 | Audio | cpal (PipeWire/Pulse/ALSA); app wiring pending S3 | same | CoreAudio |
 
 Permissions are reported honestly; never return a fabricated success frame/action.
+
+### Known COSMIC XWayland live caveats
+
+Live probes on this COSMIC/XWayland session found: XTest synthetic button/key/motion
+events produce no X11 events in COSMIC XWayland (XWarpPointer still moves the pointer);
+root `GetImage` returns BadMatch (capturing a specific window drawable works);
+`_NET_ACTIVE_WINDOW` is 0; `XSetInputFocus` can break GTK entry focus. The eval fixture
+uses GTK core-device events (`GDK_CORE_DEVICE_EVENTS=1`) + window-targeted SendEvent and a
+simulated control map as a controlled-testing transport, not a general production input
+guarantee. Production generic X11/XWayland input on COSMIC remains portal-consent based.
 
 ## R-PLAT-7 Probe contract
 

@@ -2,7 +2,9 @@
 //! model output can never set "confirmed". Uses `sky-agent`'s single guard so
 //! there is exactly one approval state machine in the app.
 
+use crate::i18n;
 use sky_agent::{action_summary, ApprovalDecision, Guard, GuardDecision, PendingAction};
+use sky_core::config::LanguageSetting;
 use sky_core::{Action, ActionError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,18 @@ impl ReviewState {
 
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// Localized review error for rendering. Our own states use stable error
+    /// codes; backend errors from the guard are passed through unchanged.
+    pub fn last_error_localized(&self, lang: LanguageSetting) -> Option<String> {
+        match self.last_error.as_deref()? {
+            "review.no_pending" => Some(i18n::review_error_no_pending(lang).to_string()),
+            "review.denied" => Some(i18n::review_error_denied(lang).to_string()),
+            "review.timeout" => Some(i18n::review_error_timeout(lang).to_string()),
+            "review.window_changed" => Some(i18n::review_error_window_changed(lang).to_string()),
+            other => Some(other.to_string()),
+        }
     }
 
     pub fn timeout_ms(&self) -> u64 {
@@ -137,7 +151,8 @@ impl ReviewState {
     /// Local UI `Allow once`. Consumes the pending action exactly once.
     pub fn approve_once(&mut self, now_ms: u64) -> Result<Action, String> {
         let Some(pending) = self.pending.clone() else {
-            return Err("no action is waiting for approval".into());
+            self.last_error = Some("review.no_pending".into());
+            return Err("review.no_pending".into());
         };
         match self
             .guard
@@ -150,7 +165,7 @@ impl ReviewState {
             }
             Ok(sky_agent::GuardOutcome::Denied(_)) => {
                 self.pending = None;
-                let msg = "approval was denied".to_string();
+                let msg = "review.denied".to_string();
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -187,7 +202,7 @@ impl ReviewState {
             if now_ms >= p.expires_ms {
                 self.pending = None;
                 self.guard.expire(now_ms);
-                self.last_error = Some("approval request timed out".into());
+                self.last_error = Some("review.timeout".into());
                 return true;
             }
         }
@@ -199,7 +214,7 @@ impl ReviewState {
         let changed = self.guard.set_window(window);
         if changed {
             self.pending = None;
-            self.last_error = Some("active window changed; approval cancelled".into());
+            self.last_error = Some("review.window_changed".into());
         }
         changed
     }
@@ -208,6 +223,49 @@ impl ReviewState {
 /// One-line summary for the review sheet (no secrets beyond the action itself).
 pub fn summary_for(action: &Action) -> String {
     action_summary(action)
+}
+
+/// Localized one-line summary rendered by the review sheet. Display-only:
+/// the action itself is still validated and owned by the Rust guard.
+pub fn summary_for_lang(action: &Action, lang: LanguageSetting) -> String {
+    fn short(text: &str, max: usize) -> String {
+        let cleaned: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let cleaned = cleaned.trim();
+        if cleaned.chars().count() <= max {
+            cleaned.to_string()
+        } else {
+            let mut out: String = cleaned.chars().take(max.saturating_sub(1)).collect();
+            out.push('…');
+            out
+        }
+    }
+    match action {
+        Action::Click { x, y } => i18n::review_summary_click(lang, *x, *y),
+        Action::DoubleClick { x, y } => i18n::review_summary_double_click(lang, *x, *y),
+        Action::RightClick { x, y } => i18n::review_summary_right_click(lang, *x, *y),
+        Action::Type { text } => i18n::review_summary_type(lang, &short(text, 60)),
+        Action::Press { text } => i18n::review_summary_press(lang, &short(text, 40)),
+        Action::Open { text } => i18n::review_summary_open(lang, &short(text, 40)),
+        Action::Record { seconds } => i18n::review_summary_record(lang, *seconds),
+        Action::CopyRegion { x, y, w, h } => {
+            if *x == 0.0 && *y == 0.0 && *w == 1000.0 && *h == 1000.0 {
+                i18n::review_summary_copy_screen(lang)
+            } else {
+                i18n::review_summary_copy_region(lang, *x, *y, *w, *h)
+            }
+        }
+        Action::Scroll { dy } => i18n::review_summary_scroll(lang, *dy),
+        Action::Move { x, y } => i18n::review_summary_move(lang, *x, *y),
+        Action::Label { text, x, y } => i18n::review_summary_label(lang, &short(text, 40), *x, *y),
+        Action::Box { text, .. } => {
+            i18n::review_summary_box(lang, text.as_deref().map(|t| short(t, 40)).as_deref())
+        }
+        Action::Line { .. } => i18n::review_summary_line(lang),
+        Action::Wait { seconds } => i18n::review_summary_wait(lang, *seconds),
+    }
 }
 
 #[cfg(test)]
@@ -247,7 +305,15 @@ mod tests {
         r.propose_model_action(click(), 300).unwrap();
         assert!(r.expire(2_000));
         assert!(!r.is_pending());
-        assert!(r.last_error().unwrap().contains("timed out"));
+        assert_eq!(r.last_error(), Some("review.timeout"));
+        assert!(r
+            .last_error_localized(LanguageSetting::En)
+            .unwrap()
+            .contains("timed out"));
+        assert!(r
+            .last_error_localized(LanguageSetting::Fa)
+            .unwrap()
+            .contains("منقضی"));
     }
 
     #[test]
@@ -293,5 +359,32 @@ mod tests {
             text: "hello".into()
         })
         .contains("hello"));
+        let fa = summary_for_lang(&click(), LanguageSetting::Fa);
+        assert!(fa.contains("کلیک"));
+        let en = summary_for_lang(
+            &Action::Type {
+                text: "hello\nworld".into(),
+            },
+            LanguageSetting::En,
+        );
+        assert!(en.contains("hello world"));
+        assert!(!en.contains('\n'));
+        let long = summary_for_lang(
+            &Action::Type {
+                text: "x".repeat(200),
+            },
+            LanguageSetting::Fa,
+        );
+        assert!(long.chars().count() < 120);
+        assert!(summary_for_lang(
+            &Action::CopyRegion {
+                x: 0.0,
+                y: 0.0,
+                w: 1000.0,
+                h: 1000.0
+            },
+            LanguageSetting::Fa
+        )
+        .contains("کپی"));
     }
 }

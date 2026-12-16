@@ -5,8 +5,8 @@
   "meta": {
     "acceptance_id": "A-TASK-LOOP",
     "command": "tasks",
-    "commit": "e40c083",
-    "date": "2026-12-16T12:53:29+0330",
+    "commit": "4cb2d91",
+    "date": "2026-12-16T13:20:15+0330",
     "engine": null,
     "engine_version": null,
     "flags": null,

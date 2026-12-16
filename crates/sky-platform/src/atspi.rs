@@ -59,6 +59,7 @@ pub fn atspi_role_to_control_role(role: &str) -> Option<ControlRole> {
         "check box" | "checkbox" => Some(ControlRole::Checkbox),
         "menu item" | "menuitem" => Some(ControlRole::MenuItem),
         "switch" | "toggle button" => Some(ControlRole::Switch),
+        "text" | "entry" | "text field" | "textfield" => Some(ControlRole::TextField),
         _ => None,
     }
 }
@@ -66,13 +67,14 @@ pub fn atspi_role_to_control_role(role: &str) -> Option<ControlRole> {
 /// Numeric AT-SPI role fallback (older bridges where `GetRoleName` is absent).
 pub fn atspi_role_id_to_control_role(role: u32) -> Option<ControlRole> {
     match role {
-        7 => Some(ControlRole::Checkbox),  // CHECK_BOX
-        35 => Some(ControlRole::MenuItem), // MENU_ITEM
-        37 => Some(ControlRole::Tab),      // PAGE_TAB
-        43 => Some(ControlRole::Button),   // PUSH_BUTTON
-        44 => Some(ControlRole::Radio),    // RADIO_BUTTON
-        61 => Some(ControlRole::Switch),   // TOGGLE_BUTTON
-        86 => Some(ControlRole::Link),     // LINK
+        7 => Some(ControlRole::Checkbox),   // CHECK_BOX
+        35 => Some(ControlRole::MenuItem),  // MENU_ITEM
+        37 => Some(ControlRole::Tab),       // PAGE_TAB
+        43 => Some(ControlRole::Button),    // PUSH_BUTTON
+        44 => Some(ControlRole::Radio),     // RADIO_BUTTON
+        61 => Some(ControlRole::Switch),    // TOGGLE_BUTTON
+        79 => Some(ControlRole::TextField), // ENTRY
+        86 => Some(ControlRole::Link),      // LINK
         _ => None,
     }
 }
@@ -566,7 +568,10 @@ mod tests {
             atspi_role_to_control_role("toggle button"),
             Some(ControlRole::Switch)
         );
-        assert_eq!(atspi_role_to_control_role("text"), None);
+        assert_eq!(
+            atspi_role_to_control_role("text"),
+            Some(ControlRole::TextField)
+        );
         assert_eq!(atspi_role_to_control_role("password text"), None);
         assert_eq!(atspi_role_to_control_role(""), None);
 

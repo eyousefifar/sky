@@ -1,7 +1,7 @@
 # Contract: speech (`sky-speech`)
 
 Normative audio, endpointing, ASR/TTS, routing, barge-in, and engine adapter rules. Source:
-`crates/sky-speech/src/{pcm,endpointer,pipeline,asr,tts,queue,audio,http,tts_http,tts_jsonl}.rs`.
+`crates/sky-speech/src/{pcm,endpointer,pipeline,asr,asr_jsonl,tts,queue,audio,http,tts_http,tts_jsonl,process,config}.rs`.
 
 ## R-SPEECH-1 Audio format
 
@@ -96,7 +96,10 @@ IPv6 loopback), reject https/non-loopback/credentials/query/fragment, bound resp
 (`whisper-cli` default | `http` | `jsonl`), `SKY_SPEECH_WHISPER_{PROGRAM,MODEL,ARGS,TIMEOUT_MS}`,
 `SKY_SPEECH_ASR_{URL,MODEL,TIMEOUT_MS}` and JSON-lines ASR
 `SKY_SPEECH_ASR_{PROGRAM,ARGS,CWD,MODEL,TIMEOUT_MS}` (`MODEL` is HTTP model id or JSONL
-optional model path); TTS EN/FA prefixes
+optional model path). Engine selectors have defaults noted above; required engine-specific
+program/URL/model values must be set explicitly or build fails naming the variable. The app
+parses ASR, EN TTS, and FA TTS independently (per-language `UnavailableTts` when one TTS
+group is missing; mic/ASR still usable). TTS EN/FA prefixes
 `SKY_SPEECH_TTS_{EN,FA}_ENGINE` (`http` default EN, `jsonl` default FA) plus `_URL`,
 `_VOICE`, `_MODEL`, `_PROGRAM`, `_ARGS`, `_CWD`, `_TIMEOUT_MS`, `_RAW_SAMPLE_RATE`,
 `_OUT_DIR`. Missing required values fail explicitly naming the variable; timeouts and

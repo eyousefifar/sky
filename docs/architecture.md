@@ -85,10 +85,10 @@ Rules:
 
 1. **Invoke:** hotkey/CLI `sky --toggle` over Unix socket IPC, in-app input, or PTT/mic.
    No wake word; mic/screen start only for an invoked turn/session.
-2. **Route** (`sky_agent::route`, contract `R-CORE-ROUTE`):
-   `Fast(LocalCommand)` → deterministic action, zero model/screenshot calls. Else
+2. **Route** (`sky_agent::route`, `R-CORE-3`): `Fast(LocalCommand)` → deterministic
+   action, zero model calls (screenshot/record only for explicit commands). Else
    `Point(target)` → marker only. Else `AskAct` if screen/UI-related, else `Chat`.
-3. **Fast:** validate action, check fast-path trusted list (`R-CORE-TRUST`), execute via
+3. **Fast:** validate action, check fast-path trusted list (`R-CORE-5`), execute via
    `PlatformDriver`/`OverlaySink`, record `parser.completed` for the one-shot scroll
    follow-up. Only explicit `screenshot`/`copy_region`/`record` fast-path actions capture;
    `record` requires `record_enabled`.
@@ -103,7 +103,7 @@ Rules:
    correction retry for malformed/invalid output with nothing executed.
 6. **Speak:** sentence-streamed TTS routed by dominant script; barge-in/Stop clears
    synthesis/playback queue and aborts LLM stream.
-7. **Stop/Esc/takeover:** bump `Session` epoch (`R-CORE-SESSION`); every awaited step
+7. **Stop/Esc/takeover:** bump `Session` epoch (`R-CORE-4`); every awaited step
    re-checks its guard before side effects; late frames/results are dropped.
 
 ## Threading, async and cancellation
@@ -127,8 +127,9 @@ Rules:
 - Model cache: `${SKY_MODEL_DIR:-${XDG_CACHE_HOME:-~/.cache}/sky/models}/<model_id>/<file>`.
   Weights are never committed.
 - `sky` CLI/IPC: commands `toggle|show|hide|stop|quit|ping` over
-  `${XDG_RUNTIME_DIR:-tmp}/sky.sock` (Unix only); single-instance check; response line
-  `pong`/`ok`/error. Exact protocol in `docs/contracts/platform.md`.
+  `$XDG_RUNTIME_DIR/sky.sock` when set, else `${TMPDIR:-/tmp}/sky-<uid>.sock` (Unix only);
+  single-instance check; response line `pong`/`ok`/error. Exact protocol in
+  `docs/contracts/platform.md`.
 - Structured local logs (stderr/JSON events): route/turn/approval/action/verify/latency
   fields; never pixels, audio, secrets, or typed text content by default.
 
@@ -145,7 +146,8 @@ Rules:
 
 ## Non-negotiable invariants
 
-1. Fast path never touches model/capture code; model path never bypasses validation/guard.
+1. Fast path never touches model code and never captures except explicit
+   `screenshot`/`copy_region`/`record` actions; model path never bypasses validation/guard.
 2. Model never gets raw shell, arbitrary code, URLs/web fetch, SQL, or credentials.
 3. No lock held across awaits/HTTP/audio/blocking work.
 4. One active local model process by default; loopback-only URLs; reject redirects,

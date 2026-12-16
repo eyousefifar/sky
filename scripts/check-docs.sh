@@ -113,11 +113,20 @@ for p in normative:
     if p.suffix != '.md':
         continue
     text = p.read_text(errors='ignore')
-    for m in re.finditer(r'\bR-[A-Z]+-\d+\b', text):
+    for m in re.finditer(r'\bR-[A-Z]+(?:-[A-Z0-9]+)+\b', text):
         rid = m.group(0)
         if rid not in defined_req:
-            # allow wildcard-ish references like R-AGENT-* not matched by regex anyway
             fail(f'{p}: unknown requirement id {rid}')
+    # OQ IDs must resolve to the open-questions ledger.
+open_questions = (root/'docs'/'open-questions.md').read_text()
+defined_oq = set(re.findall(r'^\| (OQ-[A-Z]+-\d+) \|', open_questions, re.M))
+for p in normative:
+    if p.suffix != '.md':
+        continue
+    text = p.read_text(errors='ignore')
+    for oq in re.findall(r'\bOQ-[A-Z]+-\d+\b', text):
+        if oq not in defined_oq:
+            fail(f'{p}: unknown open-question id {oq}')
 acceptance = (root/'docs'/'acceptance.md').read_text()
 defined_acc = set(re.findall(r'`(A-[A-Z0-9-]+)`', acceptance))
 for p in normative:

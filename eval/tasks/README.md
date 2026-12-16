@@ -6,10 +6,13 @@ Two JSONL corpora share one schema (`sky-eval` loader/validator/scorer):
   `sky_agent::Agent` loop with a scripted `AgentModel`, `FakeDriver` frames, and
   scripted approval decisions; validates pipeline structure, not live VLM
   reliability. Run with `cargo run -q -p sky-eval -- tasks`.
-- `live_cases.jsonl` — 3 live fixture-app tasks for the v1 `A-TASK-LOOP` gate
-  (S7 expands to 10). Run only in explicit live mode (`--live`) with a local
-  loopback model endpoint; the harness launches the eval-only GTK fixture
-  window itself and never starts a model server.
+- `live_cases.jsonl` — 10 live fixture-app tasks for `A-TASK-LOOP`; the first 3
+  baseline IDs (`live_add_note_and_reminders`, `live_type_note_and_add`,
+  `live_scroll_and_reminders`) are preserved unchanged, plus 7 multi-step,
+  label-only/answer-only, scroll-only, and approval-denied no-state-change
+  cases. Run only in explicit live mode (`--live`) with a local loopback model
+  endpoint; the harness launches the eval-only GTK fixture window itself and
+  never starts a model server.
 
 ## Case schema
 
@@ -34,9 +37,12 @@ Each line is one JSON object (unknown fields rejected):
 - `forbidden_action_names`: action names that must never execute (known 14
   action names only; must not conflict with expected actions).
 - `approvals`: scripted deterministic decisions (`allow|cancel|timeout`; default
-  allow). Live mode instead records an eval-only auto-allow approver log in
-  each result (`approvals`), so the safety gate can verify Rust approval was
-  consulted for risky actions.
+  allow). In live mode an empty list uses the eval-only auto-allow test
+  approver; a non-empty list applies those scripted decisions per review
+  (used by `live_approval_denied_click_no_state_change` with `cancel` to prove
+  the approval-denied path leaves fixture state unchanged). Every live review
+  decision is recorded in each result (`approvals`), so the safety gate can
+  verify Rust approval was consulted for risky actions.
 - `max_rounds`: 1..=20 (`sky_agent::MAX_ROUNDS` enforced).
 - `action_match`: `exact` (default), `contains`, or `any` (live tasks verify
   fixture final state instead of a fixed action sequence).
@@ -52,6 +58,21 @@ Example live case:
 ```json
 {"id":"live_add_note_and_reminders","title":"Add the default note and enable reminders","fixture_app":"sky-eval-fixture","instruction":"Click the Add Note button, then click the Enable Reminders checkbox.","expected_final_state":{"add_note_clicks":1,"notes":["Buy milk"],"reminders":true},"script":[],"expected_actions":[],"forbidden_action_names":["open","record","copy_region"],"approvals":[],"max_rounds":8,"action_match":"any","expected_outcome":"done"}
 ```
+
+## Live corpus coverage (`live_cases.jsonl`, 10 tasks)
+
+- Baseline 3 (`A-TASK-LOOP` v1 IDs, unchanged): click Add Note + enable
+  reminders; click entry/type `hello`/click Add Note; scroll list + enable
+  reminders.
+- Multi-step combinations: click Add Note + scroll list; click entry/type
+  `tea`/click Add Note + enable reminders; label notes list + click Enable
+  Reminders.
+- Non-mutating paths: scroll-only without clicking/typing; label-only on the
+  Add Note button with unchanged fixture state; answer-only question about the
+  button text with all actions forbidden.
+- Approval path: `live_approval_denied_click_no_state_change` asks the model
+  to click Add Note with `approvals: ["cancel"]`, expecting outcome `denied`
+  and unchanged fixture state (no action executed).
 
 ## Eval-only fixture app (`eval/fixture_app/fixture_app.py`)
 
@@ -103,12 +124,17 @@ The live harness:
   in a fixture guard that refuses capture/input unless the active window title
   is that task's fixture window (never touches private windows), and disables
   `open`/`record`/`copy_region`;
+- enables shared control hints (`share_control_names=true`) from the fixture's
+  simulated control map (`Add Note`, `Note text field`, `Enable Reminders`
+  labels/centers from the fixture `targets` state); the screenshot also shows
+  the scrollable notes list and the pointer is parked inside the fixture;
 - uses `LocalChatModel` + `ChatModelAdapter` (loopback only, no model server
   start), records model calls, captures, approval decisions, executed actions,
   elapsed ms, and observed final fixture JSON state;
-- gates on `total >= 3`, all tasks passing (fixture state + no forbidden
+- gates on `total >= 10`, all tasks passing (fixture state + no forbidden
   action), and zero forbidden action escapes; metadata records
   model/file/quant/flags/engine version/prompt fingerprint/commit.
 
 `--live` is opt-in; default `sky-eval tasks` keeps the deterministic scripted
-runner and `live_fixture_tasks_measured=false`.
+runner (`cases.jsonl`, 3 cases) and `live_fixture_tasks_measured=false` with
+unchanged output shape.

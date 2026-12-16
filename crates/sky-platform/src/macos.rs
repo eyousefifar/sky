@@ -1441,6 +1441,7 @@ fn map_ax_role(role: &str, subrole: &str) -> Option<ControlRole> {
         "AXRadioButton" => Some(ControlRole::Radio),
         "AXMenuItem" => Some(ControlRole::MenuItem),
         "AXSwitch" => Some(ControlRole::Switch),
+        "AXTextField" | "AXTextArea" => Some(ControlRole::TextField),
         _ => None,
     }
 }
@@ -1677,13 +1678,11 @@ unsafe fn read_ax_control_map(
         let role = ax_string(el, keys.get(AX_ROLE), 64).unwrap_or_default();
         let subrole = ax_string(el, keys.get(AX_SUBROLE), 64).unwrap_or_default();
         // Never read AXValue or descend into editable/secure fields.
-        if role == "AXSecureTextField"
-            || subrole == "AXSecureTextField"
-            || role == "AXTextField"
-            || role == "AXTextArea"
-        {
+        if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
             continue;
         }
+        // Text fields/areas are included as label/center controls only (their
+        // AXValue is never read below); secure fields stay excluded.
         if ax_bool(el, keys.get(AX_HIDDEN)) == Some(true) {
             continue;
         }
@@ -2351,7 +2350,7 @@ mod tests {
         assert_eq!(map_ax_role("AXRadioButton", ""), Some(ControlRole::Radio));
         assert_eq!(map_ax_role("AXMenuItem", ""), Some(ControlRole::MenuItem));
         assert_eq!(map_ax_role("AXStaticText", ""), None);
-        assert_eq!(map_ax_role("AXTextField", ""), None);
+        assert_eq!(map_ax_role("AXTextField", ""), Some(ControlRole::TextField));
         assert!(is_ax_container_role("AXGroup"));
         assert!(is_ax_container_role("AXWebArea"));
         assert!(is_ax_container_role("AXWindow"));

@@ -728,13 +728,36 @@ impl PlatformDriver for LinuxDriver {
 
     fn permissions(&self) -> Permissions {
         let xtest = self.state.lock().map(|s| s.xtest).unwrap_or(false);
+        // On Wayland/XWayland sessions root capture may fail and XTest input
+        // may be dropped (COSMIC), so report Unknown rather than overclaiming.
+        let wayland = std::env::var("WAYLAND_DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false);
+        let (capture, input) = if wayland {
+            (
+                PermissionState::Unknown,
+                if xtest {
+                    PermissionState::Unknown
+                } else {
+                    PermissionState::Denied
+                },
+            )
+        } else {
+            (
+                PermissionState::Granted,
+                if xtest {
+                    PermissionState::Granted
+                } else {
+                    PermissionState::Unknown
+                },
+            )
+        };
         Permissions {
-            screen_capture: PermissionState::Granted,
-            input_control: if xtest {
-                PermissionState::Granted
-            } else {
-                PermissionState::Unknown
-            },
+            screen_capture: capture,
+            input_control: input,
             microphone: PermissionState::Unknown,
             accessibility: PermissionState::Unknown,
         }
@@ -1574,7 +1597,10 @@ node /org/freedesktop/portal/desktop {
             atspi_role_to_control_role("toggle button"),
             Some(ControlRole::Switch)
         );
-        assert_eq!(atspi_role_to_control_role("text"), None);
+        assert_eq!(
+            atspi_role_to_control_role("text"),
+            Some(ControlRole::TextField)
+        );
         assert_eq!(atspi_role_to_control_role("password text"), None);
         assert_eq!(atspi_role_to_control_role(""), None);
 
@@ -1660,10 +1686,10 @@ node /org/freedesktop/portal/desktop {
                 assert!(!driver.display_name().is_empty());
                 let geo = driver.display_info().unwrap();
                 assert!(geo.width > 0 && geo.height > 0 && geo.scale > 0.0);
-                assert_eq!(
+                assert!(matches!(
                     driver.permissions().screen_capture,
-                    PermissionState::Granted
-                );
+                    PermissionState::Granted | PermissionState::Unknown
+                ));
                 // Read-only queries only; never capture or inject input here.
                 let _ = driver.active_window().unwrap();
                 let _ = driver.active_window_bounds().unwrap();

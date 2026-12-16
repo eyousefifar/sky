@@ -3,7 +3,7 @@
   "desktop": "COSMIC",
   "wayland_display": "wayland-1",
   "x_display": ":1",
-  "driver": "linux-x11",
+  "driver": "linux-portal",
   "x11_connected": true,
   "display": {
     "x": 2560,
@@ -70,12 +70,23 @@
   "portal_screen_cast": true,
   "portal_remote_desktop": true,
   "portal_global_shortcuts": false,
-  "capture_capability": "x11-capture",
-  "input_capability": "x11-xtest",
-  "control_map_capability": "unavailable (AT-SPI bus reachable; tree reader not implemented)",
-  "active_window": null,
+  "portal_backend_available": true,
+  "capture_capability": "portal-screenshot (consent per capture; ScreenCast/PipeWire frames not implemented)",
+  "input_capability": "portal-remote-desktop (consent per session; ScreenCast stream metadata for absolute pointer when available)",
+  "control_map_capability": "atspi-dbus (zbus tree reader; allowlisted roles, bounds/redaction/caps; focused app/window fallback)",
+  "active_window": {
+    "app": "Brave Browser",
+    "title": "Go | OpenCode Console - Brave",
+    "bounds": {
+      "x": 0,
+      "y": 0,
+      "w": 2560,
+      "h": 1336
+    }
+  },
   "atspi_available": true,
   "atspi_apps": 7,
+  "atspi_tree_reader": true,
   "tools": [
     "xdotool",
     "cosmic-screenshot",
@@ -84,15 +95,17 @@
     "busctl"
   ],
   "permissions": {
-    "screen_capture": "granted",
-    "input_control": "granted",
+    "screen_capture": "unknown",
+    "input_control": "unknown",
     "microphone": "unknown",
     "accessibility": "unknown"
   },
   "notes": [
-    "X11/XWayland backend active: works for XWayland windows on COSMIC. Wayland-native windows require portal ScreenCast/RemoteDesktop (interfaces listed above).",
-    "Portal interfaces advertised: ScreenCast v5, RemoteDesktop v2, Screenshot v2; portal capture/input not yet active.",
-    "AT-SPI bus reachable (7 top-level apps); control-map tree reader not enabled, screenshot-only fallback.",
+    "X11/XWayland driver available (`linux-x11`): captures XWayland/rootless X11 content and injects input via XTest/xdotool (Wayland-native windows require the portal backend).",
+    "Portal backend selected (`linux-portal`): Screenshot portal capture + RemoteDesktop pointer/keyboard input; interactive consent is required per capture/session (timeout `SKY_PORTAL_CONSENT_TIMEOUT_SECS`, pending requests are closed on timeout). PipeWire ScreenCast frame streaming is not implemented (ScreenCast only supplies stream metadata for absolute pointer when available); restore tokens are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/sky/portal-restore-token` (0600, atomic).",
+    "Set `SKY_PLATFORM_BACKEND=x11` to force the X11/XWayland driver; `linux-portal` uses X11/XWayland only for display geometry/active-window/pointer fallbacks when available.",
+    "Portal interfaces advertised: ScreenCast v5, RemoteDesktop v2, Screenshot v2.",
+    "AT-SPI bus reachable (7 top-level apps); zbus control-map tree reader active (bounded walk, role allowlist/redaction/caps); focused app/window detection is best-effort and returns None on timeout. Wayland-native GTK may report window-local extents; X11/XWayland GTK reports screen-global extents.",
     "COSMIC portal has no GlobalShortcuts: bind `sky --toggle` to a custom COSMIC shortcut."
   ]
 }

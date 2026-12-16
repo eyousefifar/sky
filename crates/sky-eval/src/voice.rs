@@ -11,7 +11,7 @@ use crate::stats::{summarize, Stats};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sky_agent::{
-    Agent, AgentModel, AgentSettings, ApprovalDecision, Approver, NoHost, NoOverlay, OutcomeKind,
+    Agent, AgentModel, AgentSettings, ApprovalDecision, Approver, NoOverlay, OutcomeKind,
     PendingAction,
 };
 use sky_core::{Action, Session, SkyError};
@@ -157,7 +157,20 @@ fn run_one(case: &VoiceCase, audio: &PcmAudio) -> VoiceResult {
     let mut agent = Agent::new(Arc::new(NeverModel), driver.clone()).with_settings(settings);
     let session = Session::new();
     let mut overlay = NoOverlay;
-    let mut host = NoHost;
+    struct EvalHost;
+    impl sky_agent::TurnHost for EvalHost {
+        fn record_screen(&mut self, _: i64) -> Result<(), SkyError> {
+            Ok(())
+        }
+        fn copy_screenshot(
+            &mut self,
+            _: &sky_platform::Frame,
+            _: Option<sky_platform::NormRect>,
+        ) -> Result<(), SkyError> {
+            Ok(())
+        }
+    }
+    let mut host = EvalHost;
     let mut allow = Allow;
     let mut result = VoiceResult {
         clip: case.clip.clone(),

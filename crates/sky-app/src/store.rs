@@ -145,6 +145,7 @@ impl AppStore {
     ) -> Self {
         let permissions = driver.permissions();
         let display = driver.display_info().ok();
+        crate::services::log::set_enabled(settings.logs_enabled);
         let model_status =
             crate::services::models::initial_status_map(&models, model_backend.as_ref());
         let view = if settings.onboarding_done {
@@ -1231,6 +1232,7 @@ impl AppStore {
             6 => cycle_pointer_mode(&mut self.settings, delta),
             7 => {
                 self.settings.logs_enabled = !self.settings.logs_enabled;
+                crate::services::log::set_enabled(self.settings.logs_enabled);
                 true
             }
             _ => false,
@@ -1334,6 +1336,7 @@ impl AppStore {
 
     pub fn settings_toggle_logs(&mut self, cx: &mut gpui::Context<Self>) {
         self.settings.logs_enabled = !self.settings.logs_enabled;
+        crate::services::log::set_enabled(self.settings.logs_enabled);
         self.save_settings();
         cx.notify();
     }

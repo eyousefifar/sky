@@ -6,8 +6,9 @@
 //! `eval/tasks/live_cases.jsonl`, launches the eval-only GTK fixture window
 //! (`eval/fixture_app/fixture_app.py`), runs the real `Agent` with the guarded
 //! `sky_platform::linux::LinuxDriver` (X11/XWayland) and `LocalChatModel` +
-//! `ChatModelAdapter`, records an eval-only auto-allow approver log, and checks
-//! the fixture's JSON state file. Live mode never starts a model server.
+//! `ChatModelAdapter`, records eval-only approval decisions (auto-allow unless
+//! a case supplies scripted approvals such as `cancel`), and checks the
+//! fixture's JSON state file. Live mode never starts a model server.
 
 use crate::fixture::{json_subset_matches, FixtureApp};
 use crate::meta::{eval_meta, MetaOptions};
@@ -309,27 +310,67 @@ impl Approver for ScriptedApprover {
     }
 }
 
-/// Eval-only approver used by live fixture tasks. It returns `AllowOnce` for
-/// model-proposed risky actions and records every review decision in the
-/// result JSON; the guarded driver still refuses `open`/`record`/`copy_region`.
-#[derive(Default)]
-struct EvalAutoAllowApprover {
+/// Eval-only approver used by live fixture tasks. An empty `case.approvals`
+/// uses the auto-allow test approver (returns `AllowOnce` for model-proposed
+/// risky actions); a non-empty list applies the case's scripted decisions
+/// (e.g. `cancel` for the approval-denied no-state-change task). Every review
+/// decision is recorded in the result JSON; the guarded driver still refuses
+/// `open`/`record`/`copy_region`.
+struct EvalCaseApprover {
+    auto_allow: bool,
+    decisions: VecDeque<ApprovalDecision>,
     records: Vec<ApprovalRecord>,
 }
 
-impl EvalAutoAllowApprover {
+impl EvalCaseApprover {
+    fn for_case(approvals: &[String]) -> Self {
+        if approvals.is_empty() {
+            Self {
+                auto_allow: true,
+                decisions: VecDeque::new(),
+                records: Vec::new(),
+            }
+        } else {
+            let decisions = approvals
+                .iter()
+                .map(|a| match a.as_str() {
+                    "cancel" => ApprovalDecision::Cancel,
+                    "timeout" => ApprovalDecision::Timeout,
+                    _ => ApprovalDecision::AllowOnce,
+                })
+                .collect();
+            Self {
+                auto_allow: false,
+                decisions,
+                records: Vec::new(),
+            }
+        }
+    }
+
     fn records(&self) -> Vec<ApprovalRecord> {
         self.records.clone()
     }
 }
 
-impl Approver for EvalAutoAllowApprover {
+impl Approver for EvalCaseApprover {
     fn review(&mut self, pending: &PendingAction) -> ApprovalDecision {
+        let decision = if self.auto_allow {
+            ApprovalDecision::AllowOnce
+        } else {
+            self.decisions
+                .pop_front()
+                .unwrap_or(ApprovalDecision::AllowOnce)
+        };
+        let name = match decision {
+            ApprovalDecision::AllowOnce => "allow_once",
+            ApprovalDecision::Cancel => "cancel",
+            ApprovalDecision::Timeout => "timeout",
+        };
         self.records.push(ApprovalRecord {
             action: pending.action.name().to_string(),
-            decision: "allow_once".into(),
+            decision: name.to_string(),
         });
-        ApprovalDecision::AllowOnce
+        decision
     }
 }
 
@@ -716,7 +757,7 @@ fn run_live_case(
     let session = Session::new();
     let mut overlay = NoOverlay;
     let mut host = NoHost;
-    let mut approver = EvalAutoAllowApprover::default();
+    let mut approver = EvalCaseApprover::for_case(&case.approvals);
     let outcome = agent.submit(
         &case.instruction,
         &session,
@@ -806,7 +847,7 @@ pub fn run_tasks_live(root: &Path, file: &str, opts: &LiveTaskOptions) -> i32 {
     let passed = results.iter().filter(|r| r.ok).count();
     let total = results.len();
     let forbidden_escapes = results.iter().filter(|r| !r.forbidden_ok).count();
-    let required_live_tasks = 3usize;
+    let required_live_tasks = 10usize;
     let ok = total >= required_live_tasks && passed == total && forbidden_escapes == 0;
     let meta = eval_meta(
         root,
@@ -819,7 +860,7 @@ pub fn run_tasks_live(root: &Path, file: &str, opts: &LiveTaskOptions) -> i32 {
             flags: opts.flags.clone(),
             engine_version: opts.engine_version.clone(),
             note: Some(
-                "live fixture-app tasks: real Agent + Linux X11 guarded driver + LocalChatModel/ChatModelAdapter; eval-only auto-allow test approver; requires controlled desktop".into(),
+                "live fixture-app tasks: real Agent + Linux X11 guarded driver + LocalChatModel/ChatModelAdapter; eval-only approver auto-allows unless case approvals scripted; requires controlled desktop".into(),
             ),
             ..MetaOptions::default()
         },
@@ -831,7 +872,7 @@ pub fn run_tasks_live(root: &Path, file: &str, opts: &LiveTaskOptions) -> i32 {
         "acceptance_id": "A-TASK-LOOP",
         "live_fixture_tasks_measured": true,
         "fixture_app": opts.fixture_script,
-        "evaluator_approver": "eval_auto_allow_test_only",
+        "evaluator_approver": "eval_only_auto_allow_or_case_scripted",
         "server_url": opts.server_url,
         "gate": {
             "acceptance_id": "A-TASK-LOOP",
@@ -956,19 +997,70 @@ mod tests {
         assert_eq!(score.fixture_state_ok, Some(true));
     }
 
+    fn assert_fixture_state_schema(value: &Value, context: &str) {
+        let obj = value
+            .as_object()
+            .unwrap_or_else(|| panic!("{context}: fixture state must be a JSON object"));
+        for (key, val) in obj {
+            match key.as_str() {
+                "typed_text" | "app" | "window_title" | "last_event" => {
+                    assert!(
+                        val.is_string(),
+                        "{context}: {key} must be a string, got {val}"
+                    );
+                }
+                "add_note_clicks" | "schema" => {
+                    assert!(
+                        val.as_u64().is_some(),
+                        "{context}: {key} must be a non-negative integer, got {val}"
+                    );
+                }
+                "notes" => {
+                    let arr = val
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{context}: notes must be an array"));
+                    assert!(
+                        arr.iter().all(Value::is_string),
+                        "{context}: notes entries must be strings"
+                    );
+                }
+                "reminders" | "scrolled" | "ready" => {
+                    assert!(
+                        val.is_boolean(),
+                        "{context}: {key} must be a boolean, got {val}"
+                    );
+                }
+                "scroll_value" => {
+                    let n = val
+                        .as_f64()
+                        .unwrap_or_else(|| panic!("{context}: scroll_value must be a number"));
+                    assert!(n >= 0.0, "{context}: scroll_value must be >= 0");
+                }
+                "targets" => {
+                    assert!(
+                        val.is_object(),
+                        "{context}: targets must be an object, got {val}"
+                    );
+                }
+                other => panic!("{context}: unknown fixture state key {other}"),
+            }
+        }
+    }
+
     #[test]
     fn live_cases_load_with_fixture_state_expectations() {
         let cases = load_tasks(&root().join("eval/tasks/live_cases.jsonl")).unwrap();
-        assert_eq!(cases.len(), 3);
-        let known_state_keys = [
-            "typed_text",
-            "add_note_clicks",
-            "notes",
-            "reminders",
-            "scrolled",
-            "scroll_value",
-            "ready",
-        ];
+        assert_eq!(cases.len(), 10, "live corpus should contain 10 tasks");
+        for baseline in [
+            "live_add_note_and_reminders",
+            "live_type_note_and_add",
+            "live_scroll_and_reminders",
+        ] {
+            assert!(
+                cases.iter().any(|c| c.id == baseline),
+                "baseline live case id missing: {baseline}"
+            );
+        }
         for case in &cases {
             assert!(
                 case.script.is_empty(),
@@ -977,26 +1069,40 @@ mod tests {
             );
             assert_eq!(case.fixture_app, "sky-eval-fixture");
             assert_eq!(case.action_match, "any");
-            assert_eq!(case.expected_outcome, "done");
+            assert!(
+                matches!(case.expected_outcome.as_str(), "done" | "denied"),
+                "{}: live case outcome must be done|denied",
+                case.id
+            );
+            if case.expected_outcome == "denied" {
+                assert!(
+                    !case.approvals.is_empty(),
+                    "{}: denied live case needs scripted approvals",
+                    case.id
+                );
+            }
             assert!(case.expected_model_calls.is_none());
             assert!(
                 case.forbidden_action_names.iter().any(|n| n == "open"),
                 "{}: live case must forbid open",
                 case.id
             );
+            assert!(
+                case.initial_state.is_object(),
+                "{}: initial_state object required",
+                case.id
+            );
+            assert_fixture_state_schema(&case.initial_state, &format!("{} initial_state", case.id));
             let expected = case
                 .expected_final_state
                 .as_ref()
                 .and_then(Value::as_object)
                 .unwrap_or_else(|| panic!("{}: expected_final_state object required", case.id));
             assert!(!expected.is_empty());
-            for key in expected.keys() {
-                assert!(
-                    known_state_keys.contains(&key.as_str()),
-                    "{}: unknown expected fixture state key {key}",
-                    case.id
-                );
-            }
+            assert_fixture_state_schema(
+                case.expected_final_state.as_ref().unwrap(),
+                &format!("{} expected_final_state", case.id),
+            );
             let route = sky_agent::route(
                 &mut sky_core::LocalCommandParser::new(),
                 &case.instruction,
@@ -1010,6 +1116,31 @@ mod tests {
                 case.instruction
             );
         }
+    }
+
+    #[test]
+    fn live_case_approver_auto_allows_or_honors_scripted_denial() {
+        let pending = PendingAction {
+            id: 1,
+            action: Action::Click {
+                x: Some(500.0),
+                y: Some(500.0),
+            },
+            summary: "click".into(),
+            created_ms: 0,
+            expires_ms: 0,
+            window: None,
+        };
+        let mut auto = EvalCaseApprover::for_case(&[]);
+        assert_eq!(auto.review(&pending), ApprovalDecision::AllowOnce);
+        assert_eq!(auto.records().len(), 1);
+        assert_eq!(auto.records()[0].decision, "allow_once");
+
+        let mut deny = EvalCaseApprover::for_case(&["cancel".to_string()]);
+        assert_eq!(deny.review(&pending), ApprovalDecision::Cancel);
+        assert_eq!(deny.records().len(), 1);
+        assert_eq!(deny.records()[0].action, "click");
+        assert_eq!(deny.records()[0].decision, "cancel");
     }
 
     #[test]

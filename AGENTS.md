@@ -41,8 +41,8 @@ are explicit and must never be counted as passing unless actually run.
 2. **Active, not proactive:** mic/screen start only for an invoked turn/session and stop on
    Stop/Esc/takeover; no background capture/listening.
 3. **Fast path before model:** exact local commands execute with zero model calls and zero
-   screenshots. Screenshot/model calls happen only on the model path. Only the explicit
-   `screenshot`/`copy_region` fast-path command may capture.
+   screenshots except the explicit `screenshot`/`copy_region` fast-path command (and
+   `record` when `record_enabled`). Model calls happen only on the model path.
 4. **Memory caps:** follow `GOAL.md` hard constraints; stop the resident
    `qwen38-9b-distill` Docker container before loading local models on the Linux box; never
    rely on SSD offload for interactive use.

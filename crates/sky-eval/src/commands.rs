@@ -161,6 +161,13 @@ pub fn run_commands_through_agent(
             fn record_screen(&mut self, _: i64) -> Result<(), sky_core::SkyError> {
                 Ok(())
             }
+            fn copy_screenshot(
+                &mut self,
+                _: &sky_platform::Frame,
+                _: Option<sky_platform::NormRect>,
+            ) -> Result<(), sky_core::SkyError> {
+                Ok(())
+            }
         }
         let mut host = EvalHost;
         let mut allow = Allow;

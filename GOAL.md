@@ -45,7 +45,7 @@ GPUI implementation, not a fork of either.
 
 | Constraint | Value |
 |---|---|
-| Platforms (v1) | Linux x86_64 (COSMIC Wayland first; X11/XWayland fallback) + macOS Apple Silicon. macOS is currently a skeleton; see `STATE.md`/`docs/open-questions.md`. |
+| Platforms (v1) | Linux x86_64 (COSMIC Wayland first; X11/XWayland fallback) + macOS Apple Silicon. macOS backend is implemented and cross-compile-checked; hardware smoke remains gated (`STATE.md`/`docs/open-questions.md`). |
 | Linux GPU | RTX 3080 Laptop 8 GB: active interactive models ≤ **5.5 GiB VRAM** total, leaving display/KV headroom. |
 | Mac memory | MacBook Air M4 16 GB: app + models + speech ≤ **~10 GB** unified; never swap-thrash. |
 | UI | Rust binary; UI strictly GPUI 0.3 (`gpui_platform` wayland/x11, Metal on macOS); no WebView/Electron. |

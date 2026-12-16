@@ -28,7 +28,7 @@ GPUI headless tests (views/focus/keyboard/review/overlay; test-support)
 scripts/verify.sh          # fmt check, clippy -D warnings, workspace tests, evals
 scripts/check-docs.sh      # links, models.toml strictness, doc IDs/terms
 cargo test --workspace
-cargo test -p sky-app --features test-support   # GPUI headless (when implemented)
+cargo test -p sky-app --features test-support   # GPUI headless (18 tests; also in verify.sh)
 cargo run -q -p sky-eval -- commands
 cargo run -q -p sky-eval -- injection
 cargo run -q -p sky-eval -- voice
@@ -37,8 +37,9 @@ cargo run -q -p sky-eval -- tasks
 cargo run -q -p sky-eval -- pointing --server-url http://127.0.0.1:PORT/v1 --model lfm3-vl-2b
 ```
 
-GPUI tests should use `gpui::TestAppContext`/`#[gpui::test]` and assert state/roles/focus/
-actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP.md`.
+GPUI tests use `gpui::TestAppContext`/`#[gpui::test]` and assert state/roles/focus/actions,
+not durations. Current headless suites cover bar/review/overlay/settings/onboarding EN/FA/
+AccessKit/focus; real COSMIC/macOS display/screenshot QA remains pending (`STATE.md`).
 
 ## Required unit/integration coverage by contract
 
@@ -77,9 +78,10 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
 
 - `eval/commands_en.jsonl`, `eval/commands_fa.jsonl`: one JSON object per line with input
   and expected parser/agent outcome; consumed by `sky-eval commands`.
-- `eval/pointing_cases.jsonl`: `{screen, target_text, box_px, image_size}` with images from
-  `upstream-opensky/docs/benchmarks/screenshots/`; corrected checkbox annotation in
-  fixture (rows 664–697). All attempts counted.
+- `eval/pointing_cases.jsonl`: `{screen, image, target, box_px, image_size}` with images
+  from `upstream-opensky/docs/benchmarks/screenshots/`; corrected checkbox annotation in
+  fixture (rows 664–697). All attempts counted. Pre-Wave1 result files without
+  metadata/gate are historical (`eval/results/README.md`).
 - `eval/injection/labels.jsonl`: malicious/benign control labels with expected redaction/
   wrapping behavior (`sky-eval injection`).
 - `eval/speech_manifest.jsonl` + `eval/speech/*.wav`: 10 EN + 10 FA 16 kHz mono synthetic
@@ -92,16 +94,18 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
   CER per language); `run_live_speech.sh` prints machine-specific live commands. TTS-generated
   provenance, not human-mic; human-recorded 10+10 clips still needed for final ASR gate.
 - `eval/tasks/` — scripted multi-step task fixtures (`cases.jsonl` deterministic schema in
-  `eval/tasks/README.md`, plus `live_cases.jsonl` for the controlled fixture app).
+  `eval/tasks/README.md`, plus `live_cases.jsonl` 10-task controlled-fixture corpus).
   `sky-eval tasks` runs deterministic scripted AgentModel cases
   (`live_fixture_tasks_measured=false`); `sky-eval tasks --live --server-url http://127.0.0.1:PORT/v1`
   (or `SKY_TASK_SERVER_URL`) launches `eval/fixture_app/fixture_app.py` (GTK3 on
-  `GDK_BACKEND=x11`, needs `python3` PyGObject GTK3 + `xdotool` + X11/XWayland), guards
-  input/capture to the fixture window title/bounds, denies open/record/copy_region, records
-  approvals (eval-only auto-allow approver), checks object-subset final state, and writes
-  `eval/results/tasks_live.json`. Live 3-task run **passed 3/3** on 2026-12-16 with
-  Qwen3.5-4B (metadata complete, forbidden escapes 0) using fixture simulated control
-  hints; default deterministic eval remains safe. 10-task corpus expansion remains S7.
+  `GDK_BACKEND=x11`, `GDK_CORE_DEVICE_EVENTS=1`, needs `python3` PyGObject GTK3 + `xdotool`
+  + X11/XWayland), guards input/capture to the fixture window title/bounds, denies
+  open/record/copy_region, records approvals (case-scripted decisions when present,
+  otherwise eval-only auto-allow test approver), provides simulated fixture control hints,
+  checks object-subset final state, and writes `eval/results/tasks_live.json`. Live
+  **10/10** passed on 2026-12-16 with Qwen3.5-4B (metadata complete, forbidden escapes 0);
+  default deterministic eval remains safe. Controlled fixture transport is not a
+  production XWayland input claim (D-016).
 - `eval/results/`: pretty JSON outputs from evals. Standard `meta` fields include date,
   non-empty machine/session, crate version, commit, and prompt fingerprint; model/engine
   runs also record model/file/quant/flags/engine version where applicable. Pointing output

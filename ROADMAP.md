@@ -5,6 +5,21 @@ do not start a slice whose predecessor's verify command fails unless the failure
 in `STATE.md` as an explicit blocker. Every slice names contract IDs (`R-*`) and acceptance
 IDs (`A-*`); thresholds/clocks live only in `docs/acceptance.md`.
 
+## Current status (2026-12-16)
+
+Waves 1–3 landed; **current truth is `STATE.md`**. Summary: `S0` complete; `S1` production
+Agent path + GPUI timing hooks + headless tests landed (real COSMIC paint screenshot smoke
+pending); `S2` manifest/supervisor/app download-load-stop/CLI + live pointing 7/7 landed
+(live app load/swap/stop smoke pending); `S3` speech adapters/factory/live bakeoff/
+`eval/speech_live`/app wiring landed (human-mic clips + app mic/TTS/barge-in live smoke
+pending); `S4` Linux portal/AT-SPI/restore token + macOS backend implemented/compile-
+checked (consent capture/input, PipeWire, macOS runtime pending); `S5` pointer takeover,
+TurnHost overlap, safety tests, and live 10/10 fixture corpus landed (key/focus takeover
++ live focus smoke pending); `S6` EN/FA/RTL UI + 18 GPUI headless tests landed (real
+screenshots/shaping/paint + non-owned English error strings + Vazirmatn pending);
+`S7` packaging/licenses/setup helper + 10-task/speech-live fixtures landed (release packaged
+smoke, human speech/ASR quality, final independent audits pending).
+
 ## Already landed foundation (do not rewrite from scratch)
 
 Verified deterministic pieces in `STATE.md`: `sky-core` action/parser/session/settings
@@ -26,11 +41,12 @@ gaps are tracked in `docs/open-questions.md`, `STATE.md`, and the slice notes be
 - Rewritten doc set in this repo (`GOAL/AGENTS/README/ROADMAP/STATE`, contracts,
   acceptance, open questions, testing, setup, UX, decisions, reference archive).
 - `scripts/check-docs.sh` validates links, strict `models.toml`, banned stale terms/IDs.
-- `scripts/verify.sh` runs fmt, clippy `-D warnings`, workspace tests, deterministic evals
-  (`commands`, `injection`, `voice`, `label`), and docs check.
+- `scripts/verify.sh` runs docs check, fmt, clippy `-D warnings`, workspace tests,
+  `sky-app` test-support tests, deterministic evals (`commands`, `injection`, `voice`,
+  `label`, `tasks`).
 - Resolve unused-dependency warnings; fix `models.toml` profiles/hashes and any test
-  expectations changed by strict manifest (single model per profile; no experimental
-  entries in active catalog).
+  expectations changed by strict manifest (single model per profile; experimental
+  profiles removed; candidate catalog entries labelled and linked to OQs).
 - Align `PointerMode` default and schema/validator mismatches enough to document or fix
   (landed in Wave 1; live-model reliability tracking remains in `OQ-EVAL-2`).
 
@@ -49,8 +65,10 @@ no stale references to removed planning/ADR files remain.
 
 ## S1 — One production app path + typed fast path/overlay
 
-**Covers:** `R-AGENT-7`, `R-AGENT-2/3`, `R-CORE-2/3`, `R-UI` bar/overlay, `A-FAST-CMD`,
-`A-OVERLAY-SUBMIT`, `A-OVERLAY-PAINT`, `A-GPUI-QA` start.
+**Covers:** `R-AGENT-7`, `R-AGENT-2/3`, `R-CORE-2/3`, `docs/ux.md` bar/overlay,
+`A-FAST-CMD`, `A-OVERLAY-SUBMIT`, `A-OVERLAY-PAINT`, `A-GPUI-QA`. **Status:** production
+Agent path, timing hooks, headless tests landed; live COSMIC overlay paint measurement
+pending.
 **Build:**
 - `sky-app` constructs `sky_agent::Agent` with adapters (`ChatModelAdapter`/
   `LocalChatModel`, `PlatformDriver`, `Approver`, `OverlaySink`, `TurnHost`) and sends
@@ -88,8 +106,9 @@ paint latency recorded for `A-OVERLAY-PAINT`; `STATE.md` updated.
 - Harden supervisor: `/props`/model metadata check, wait-for-VRAM-free before swap
   (poll/metric), crash monitor/restart policy, graceful stop then kill fallback, log path.
 - Pointing eval captures required metadata (machine/model/file/quant/flags/prompt/commit)
-  and checks both hit-rate and p50 latency gates. **Status:** harness metadata/gate
-  implemented; live LFM3 rerun/record still required.
+  and checks both hit-rate and p50 latency gates. **Status:** implemented; live LFM3
+  rerun/record done (7/7, p50 345.5 ms, gate ok). App download/load/stop + CLI `--download`
+  wired; live app load/swap/stop smoke remains.
 
 **Verify:**
 ```bash
@@ -114,7 +133,10 @@ pointing meets `A-VISION-POINTING` on LFM3; `OQ-MODEL-5` closed or narrowed with
   Cilla FA sidecar; preserve loopback/supervision policy); record machine-specific setup.
 - Run EN/FA live clip bake-off (same 10+10 clips) including latency/accuracy/VRAM; close
   OQ-MODEL-3/4 with measured choice; run live mic/TTS/barge-in smoke.
-- Keep synthetic `sky-eval voice` gate green for pipeline structure.
+- Keep synthetic `sky-eval voice` gate green for pipeline structure. **Status:** engine
+  factory/adapters + `eval/speech_live` fixtures + live bakeoff + app mic/ASR/TTS/TTS-queue
+  wiring landed; human-mic clips, live app mic→TTS/barge-in smoke, and TTS quality decision
+  remain.
 
 **Verify:**
 ```bash
@@ -140,7 +162,9 @@ blocker updated in STATE; app voice path wired to Agent with no stubs.
 - Active-window detection on COSMIC/Wayland fallback; overlay click-through/layer-shell
   check; hotkey/tray decision (compositor shortcut IPC + documented tray defer or SNI).
 - macOS: implement ScreenCaptureKit capture, CGEvent input, AXUIElement control map, TCC
-  permission checks; compile + smoke on Mac hardware.
+  permission checks; compile + smoke on Mac hardware. **Status:** Linux portals/AT-SPI/
+  restore token + macOS backend implemented and Apple-target compile-checked; live consent
+  capture/input, PipeWire ScreenCast, and Mac hardware runtime smoke remain.
 
 **Verify:**
 ```bash
@@ -158,17 +182,18 @@ measured on Mac.
 ## S5 — Agent safety/loop completeness + live fixture tasks
 
 **Covers:** `R-AGENT-2..6`, `R-CORE-1/4/5`, `A-TASK-LOOP`, `A-SAFETY-INJECTION`,
-`A-CANCEL`, `A-APPROVAL`, `A-TAKEOVER`, `OQ-AGENT-1/3`, `OQ-EVAL-2`.
+`A-CANCEL`, `A-APPROVAL`, `A-TAKEOVER`, `OQ-AGENT-1`, `OQ-EVAL-2`.
 **Build:**
 - Tighten JSON schema/validator alignment and answer-only/tool behavior (`OQ-EVAL-2`);
   keep LFM schema-skip exception documented/tested.
 - Extend takeover monitoring to actions/Point and key/focus where platform allows; wire
   `TurnHost` bar-overlap hide/restore/focus in app; test cancellation races.
 - Ensure fast-path trust/approval lists match `R-CORE-5`; review sheet uses Rust guard.
-- Build controlled fixture app window + 3 scripted multi-step tasks (10-task corpus S7);
-  run with local VLM; injection/cancellation/approval tests green. **Status:** task
-  schema/runner + 3 deterministic scripted cases + GTK3 fixture app + 3 live cases +
-  guarded `sky-eval tasks --live` runner landed; live fixture-app/VLM run remains.
+- Build controlled fixture app window + scripted multi-step tasks; run with local VLM;
+  injection/cancellation/approval tests green. **Status:** GTK3 fixture app, simulated
+  control hints, guarded runner, 10-task live corpus, deterministic 3/3 and live **10/10**
+  with Qwen3.5-4B landed; duplicate reverse-batch/overlay-only termination and bar-overlap
+  TurnHost landed; key/focus takeover + live COSMIC focus/no-steal smoke remain.
 
 **Verify:**
 ```bash
@@ -177,14 +202,14 @@ cargo run -q -p sky-eval -- injection
 scripts/verify.sh
 # live fixture tasks with local VLM on controlled desktop
 ```
-**Done when:** `A-TASK-LOOP` 3/3 live + all deterministic safety/cancel/approval/takeover
+**Done when:** `A-TASK-LOOP` 10/10 live + all deterministic safety/cancel/approval/takeover
 tests pass; `STATE.md` records numbers/gaps.
 
 ---
 
 ## S6 — UX completion, i18n/RTL, GPUI tests, onboarding/settings
 
-**Covers:** `docs/ux.md`, `R-AGENT-7` adapters, `A-GPUI-QA`, `OQ-UI-1/2/3/4`.
+**Covers:** `docs/ux.md`, `R-AGENT-7` adapters, `A-GPUI-QA`, `OQ-UI-1/3/4`.
 **Build:**
 - Complete bar states/listening/waveform/thinking/answer/review/error/paused; overlay
   marks/expiry/clamping/click-through; settings rows (profile/download/load/status,
@@ -196,7 +221,9 @@ tests pass; `STATE.md` records numbers/gaps.
   overlay marks, settings/profile save, onboarding; accessibility roles/labels; keyboard
   only; screenshots light/dark EN/FA; reduced motion.
 - Fix focus policy per `docs/ux.md`; bar overlap without focus steal; window position
-  persistence.
+  persistence. **Status:** EN/FA/RTL UI + 18 headless GPUI tests + focus rings/AccessKit +
+  reduced-motion sync + bar-overlap TurnHost landed; real COSMIC screenshots/shaping/paint,
+  remaining store/service English errors, and Vazirmatn decision remain.
 
 **Verify:**
 ```bash
@@ -221,7 +248,9 @@ user-facing UI strings; `OQ-UI-*` closed or narrowed with evidence.
   tuning, idle unload; update `models.toml`/`STATE.md` with measurements.
 - Packaging: app bundle + model manager/one setup helper; Linux desktop entry; macOS .app
   Info.plist usage strings/signing notes; sidecar discovery/bundling; license/NOTICE
-  screen (Cilla CC-BY-NC, LFM license, Apache/MIT).
+  screen (Cilla CC-BY-NC, LFM license, Apache/MIT). **Status:** desktop/Info.plist,
+  `packaging/licenses/`, `packaging/README.md`, `scripts/setup.sh` validated; release
+  packaged build/probe smoke and icon asset remain.
 - Docs sync: update contracts/decisions/open questions/STATE/ROADMAP; delete stale notes;
   ensure every `R-*`/`A-*` gate has evidence or an open-question entry.
 

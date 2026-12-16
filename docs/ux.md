@@ -23,7 +23,7 @@ focus, clipboard/copy, and accessibility rules are normative. Latency gates live
    - **Paused:** "Paused · you took control" (re-invoke/Stop; no silent resume).
 2. **Overlay:** separate transparent, click-through window on primary display; renders
    labels/boxes/lines/point markers, RTL-aware text, edge-clamped pills; never accepts
-   mouse/keyboard; marks dismiss on timeout (~3–5 s), next command, Stop, or turn reset;
+   mouse/keyboard; marks dismiss on timeout (`OVERLAY_TTL = 4 s`), next command, Stop, or turn reset;
    overlay itself excluded from model screenshots where possible (capture before draw).
 3. **Settings view** (`ViewMode::Settings`): profile picker from `models.toml` with
    license/size/status, download/load/stop actions; speech language Auto/EN/FA + engine/TTS
@@ -43,7 +43,8 @@ focus, clipboard/copy, and accessibility rules are normative. Latency gates live
   - Review is a separate pending-approval state (`ReviewState`) over the bar.
   - "Acting/Speaking" details are status text/substates, not required separate phases.
 - Every state has a deterministic exit: Stop/Esc cancels current turn and clears pending
-  review/overlay; Esc twice within ~1 s hides the capsule; new turn resets stale errors.
+  review/overlay; second Esc within `DOUBLE_ESC_WINDOW = 1 s` hides the capsule; new turn
+  resets stale errors.
 - Fast-path `label`/draw commands update overlay even with no model loaded; model route
   failures never erase an already-shown honest error or execute stale actions.
 - No background indicator when idle; no badge nagging; no unsolicited speech.

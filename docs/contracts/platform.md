@@ -89,33 +89,36 @@ Pointer profiles (`PointerMode`):
   origin, hard cap 64 px.
 
 `moved_during_action(mode, expected, current)` > action limit; `PointerWatcher::sample`
-returns true on takeover; wait limit is `max(profile.wait_limit, 6)` px. Monitoring must
-cover model waits and actions per `A-TAKEOVER`; key/focus detection where platform allows.
-On takeover bump session epoch and stop; bar overlap hide/restore is host-owned.
-Known gap: current agent monitors pointer during AskAct model waits only (see `STATE.md`).
+returns true on takeover; wait limit is `max(profile.wait_limit, 6)` px. Monitoring covers
+model waits (AskAct+Point) and action execution/wait in `sky-agent`; production TurnHost
+hides/restores bar via foreground events. Remaining gap: key/focus takeover where platform
+allows and live COSMIC focus/no-steal smoke (`OQ-AGENT-1`). On takeover bump session epoch
+and stop.
 
 ## R-PLAT-5 Host IPC & CLI
 
-Unix domain socket path `${XDG_RUNTIME_DIR:-/tmp}/sky.sock` (UID fallback if unset).
+Unix domain socket path `$XDG_RUNTIME_DIR/sky.sock` when `XDG_RUNTIME_DIR` is non-empty,
+otherwise `${TMPDIR:-/tmp}/sky-<uid>.sock` (matching `ipc.rs::default_socket_path`).
 Line protocol request: one command `toggle|show|hide|stop|quit|ping`, response
 `pong`/`ok` or error text. `IpcServer::bind` refuses to steal a live server path, removes a
 stale socket, accept loop on a background thread; client uses timeout. CLI:
 `sky` (if running, toggle; else start), `sky --toggle|--show|--hide|--stop|--quit|--ping`,
-`sky --probe` prints JSON capability report, `sky --download <model>` (target CLI wiring;
-current app status in `STATE.md`). No secrets/pixels in probe/log output.
+`sky --probe` prints JSON capability report; `sky --download <model_id>` verifies/downloads
+model files into the cache. No secrets/pixels in probe/log output.
 
 ## R-PLAT-6 Platform behavior matrix
 
 | Layer | Linux COSMIC/Wayland (current) | Linux X11 fallback | macOS (target) |
 |---|---|---|---|
 | UI | GPUI Wayland/X11 (local sysroot workaround for missing dev libs) | GPUI X11 | GPUI Metal |
+| Input transport caveat | Portal RemoteDesktop on Wayland; eval fixture uses GDK core events + window-targeted SendEvent (controlled-testing only) | XTest/xdotool on real X11; COSMIC XWayland XTest events dropped | CGEvent |
 | Overlay | GPUI transparent layer-shell/popup; click-through input region | transparent X11/focusable-off | borderless transparent, ignores mouse |
 | Hotkey | user compositor shortcut → `sky --toggle` (no GlobalShortcuts portal on COSMIC); in-app PTT | global-hotkey/X11 target + IPC | global hotkey + IPC target |
 | Capture | `linux-portal` Screenshot portal + X11/XWayland fallback; live consent smoke pending; PipeWire ScreenCast frames target | X11 working | ScreenCaptureKit `SCScreenshotManager` (macOS 14+) + CoreGraphics fallback (compile-checked; live Mac smoke pending) |
 | Input | `linux-portal` RemoteDesktop portal + X11/XWayland fallback (both implemented; live consent/injection smoke pending) | XTest/xdotool | CGEvent (compile-checked; live Mac smoke pending) |
 | Control map | AT-SPI tree reader active via zbus; toolkit/multi-monitor limits | AT-SPI active | AXUIElement bounded/hit-tested/redacted (compile-checked; live Mac smoke pending) |
 | Active window | X11 EWMH with AT-SPI focused-window fallback | X11 EWMH | NSWorkspace/CGWindowList (compile-checked; live Mac smoke pending) |
-| Audio | cpal (PipeWire/Pulse/ALSA); app wiring pending S3 | same | CoreAudio |
+| Audio | cpal (PipeWire/Pulse/ALSA); app speech wired | same | CoreAudio |
 
 Permissions are reported honestly; never return a fabricated success frame/action.
 

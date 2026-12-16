@@ -113,6 +113,22 @@ pub fn profile_summary(cfg: &ModelsConfig, profile_id: &str) -> Option<ProfileSu
             licenses.push(format!("{} — {}", spec.title, spec.license));
         }
     }
+    if let Some(id) = profile.speech_asr.as_deref() {
+        if let Some(engine) = cfg.speech.asr.get(id) {
+            licenses.push(format!("{} — {}", engine.title, engine.license));
+        }
+    }
+    for id in [&profile.speech_tts_en, &profile.speech_tts_fa]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(engine) = cfg.speech.tts.get(id) {
+            let line = format!("{} — {}", engine.title, engine.license);
+            if !licenses.contains(&line) {
+                licenses.push(line);
+            }
+        }
+    }
     let vram = profile.estimated_vram_gib.clone();
     let ram = profile.estimated_memory_gib.clone();
     let estimate = i18n::estimate_text(LanguageSetting::En, vram.as_deref(), ram.as_deref());

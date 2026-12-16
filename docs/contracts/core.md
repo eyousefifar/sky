@@ -40,10 +40,10 @@ closed per-action branches (required fields, paired click coords, coordinate/reg
 bounds, `open` app enum, record integer 1..15, wait 0..10, non-empty/max text, batch
 1..8) and must stay compatible with `Action::from_value`/`validate_steps`. Region-sum
 and chord-grammar validation remain Rust-validator checks not fully expressible in JSON
-schema. Known exception:
-`ChatModelAdapter` omits generic `json_schema` for `lfm*` model names because the LFM
-native template returned invalid coords with it; it relies on prompt + parser/retry
-instead (see `docs/contracts/model.md`).
+schema. Known exception: `ChatModelAdapter` omits generic `json_schema` only for an
+`lfm*` model with the point-array schema because the LFM native template returned invalid
+coords with it; LFM object action schemas still use constrained decoding (see
+`docs/contracts/model.md`).
 
 ## R-CORE-2 Deterministic parser (`LocalCommandParser`)
 
@@ -90,8 +90,9 @@ Explicit local fast-path commands (only from the user's own typed/transcribed in
 model output) trusted without approval (`is_fast_path_trusted`): valid `scroll`, `move`,
 `click`/`double_click`/`right_click`, `press`, `type`, `label`, `wait`, allowlisted `open`,
 full-screen `copy_region` (0,0,1000,1000). `box`/`line`/partial `copy_region`/`record` are
-not trusted; `record` may run only when `record_enabled`. Model route can never use the
-fast-path trust path.
+not trusted by that predicate; explicit `record` runs only when `record_enabled` (and is
+otherwise rejected). Model-proposed risky actions (including `record`) always require
+review. Model route can never use the fast-path trust path.
 
 Approval guard (in `sky-agent`, contract `R-AGENT-*`): one pending action at a time,
 monotonic `id`, default timeout 45,000 ms (`DEFAULT_APPROVAL_TIMEOUT_MS`), window change
@@ -100,27 +101,34 @@ approval fields.
 
 ## R-CORE-6 Settings & manifest schema
 
-Settings JSON (`~/.config/sky/settings.json`, `SKY_CONFIG_DIR` override; unknown fields
-rejected): `model_profile` default `"linux_fast"`, `language` (`auto|en|fa`, default auto),
-`appearance` (`system|light|dark`), `reduced_motion` false, `pointer_mode`
-(`sensitive|standard|controller`, default `sensitive` 6/5 px consistently across
-`PointerMode`/`Settings`/`AgentSettings`), `share_control_names`
+Settings JSON path: `$SKY_CONFIG_DIR/settings.json` if set, else
+`${XDG_CONFIG_HOME:-$HOME/.config}/sky/settings.json`; unknown fields rejected:
+`model_profile` default `"linux_fast"`, `language` (`auto|en|fa`, default auto),
+`appearance` (`system|light|dark`, default `system`), `reduced_motion` false, `pointer_mode`
+(`sensitive|standard|controller`, default `sensitive` 5 px action / 6 px wait consistently
+across `PointerMode`/`Settings`/`AgentSettings`), `share_control_names`
 false, `tts_enabled` true, `record_enabled` false, `onboarding_done` false, `window_x/y`
 optional, `logs_enabled` true. Atomic save via temp+rename.
 
-`models.toml` (schema 1, embedded in binary and parsed with `deny_unknown_fields`):
-- `[serving]` runtime string, `default_flags`, `notes`.
-- `[models.<id>]` title, role (`vision|text|omni|speech`), `hf_repo`, `files` list
-  (`name`, `size_mib`, exact `size_bytes` u64 > 0 required, `role` model/mmproj/draft/mtp,
-  optional `repo`, `sha256` 64 hex required for downloadable active files),
-  optional `alt_files`, params/context/license/languages/notes; vision/omni models must
-  include an mmproj file.
-- `[speech.asr.<id>]` / `[speech.tts.<id>]` catalog metadata (title/runtime/params/license/
-  languages/measured/notes).
-- `[profiles.<id>]` single `model` id (strict v1), `speech_asr`, `speech_tts_en`,
-  `speech_tts_fa`, machine/intent/notes/estimates. Profiles must resolve to known model id.
-  File sizes/hashes in this repository's `models.toml` are pinned; updates require
-  measured evidence or a checksum update in the same change.
+`models.toml` (schema 1, embedded in binary, parsed with `deny_unknown_fields`; extra
+strictness for active manifest enforced by `scripts/check-docs.sh` + `manifest_for`):
+- top-level `schema = 1`, optional `updated` date string, `[serving]` (`runtime`,
+  `default_flags`, `notes`).
+- `[models.<id>]` required `title`, `role` (`vision|text|omni|speech`), `license`;
+  `hf_repo`; `files` list (`name`, `size_mib`, exact `size_bytes` u64 > 0,
+  `role` model/mmproj/draft/mtp, optional `repo`, optional `sha256` 64 hex).
+  Optional metadata: `alt_files`, `params`, `context`, `languages`, `vendor_claims`,
+  `notes`, `mlx_alt`, `gguf_alt`, `vision_caveat`, `role_in_stack`. Vision/omni models
+  must include an mmproj file. Active profile files in the repository manifest require
+  exact `sha256` (checked by check-docs and `manifest_for`).
+- `[speech.asr.<id>]` / `[speech.tts.<id>]` catalog metadata (`title` required; runtime/
+  params/license/languages/measured/notes optional).
+- `[profiles.<id>]` v1 uses single concrete `model` id (multi-model `models` legacy field
+  is not used and rejected by check-docs), `speech_asr`, `speech_tts_en`, `speech_tts_fa`,
+  `machine`/`intent`/`notes`/`estimated_vram_gib`/`estimated_memory_gib`; must resolve to
+  a known model id. Parser validates sha/size format when present; check-docs validates
+  single model/speech IDs and hash presence for active files. Changes require measured
+  evidence/checksum update in the same change.
 
 ## R-CORE-7 Pure-core boundary
 

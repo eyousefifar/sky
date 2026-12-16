@@ -11,11 +11,12 @@ prior art. Both remain untouched.
 ## Status
 
 Current verified state and measured numbers live only in [`STATE.md`](STATE.md). Summary
-at last update: workspace with 7 crates builds and tests; deterministic fast path, model
-provider/supervisor, speech pipeline, platform X11/XWayland driver, agent guard/loop, and
-GPUI shell exist; `sky-app` integration (model download/load, mic/PTT, portal/macOS
-backends, real-engine live benchmarks) is in progress. See `ROADMAP.md` for the remaining
-slices.
+at last update (Wave 3): workspace with 7 crates builds/tests cleanly; production app
+routes through one Agent with model download/load/stop + dynamic endpoint, mic/ASR/TTS/
+barge-in wiring, EN/FA RTL UI + GPUI headless tests, TurnHost bar overlap, Linux portal +
+AT-SPI backends, macOS native backend (compile-checked, hardware runtime pending), live
+pointing 7/7 and live fixture task loop 10/10; Wave 4 final corpus/audit/package smoke is
+in progress. See `ROADMAP.md`/`STATE.md`.
 
 ## Read in this order
 
@@ -74,7 +75,7 @@ cargo run -p sky-platform --example sky-probe
 ```
 crates/
   sky-core/       actions, validation, parser, session, models.toml + settings
-  sky-platform/   geometry, PlatformDriver, X11/Linux, macOS skeleton, IPC, control map
+  sky-platform/   geometry, PlatformDriver, X11/Linux portal+AT-SPI, macOS backend, IPC, control map
   sky-model/      ChatModel, loopback provider, llama-server supervisor, downloads
   sky-speech/     PCM, endpointer, ASR/TTS traits + adapters, pipeline, barge-in queue
   sky-agent/      router, prompt source, guard, agent loop, model adapter
@@ -90,7 +91,9 @@ upstream-opensky/ read-only MIT reference; do not edit
 ## Ground rules (details in `AGENTS.md`)
 
 - Local-first; active, not proactive; no wake word; no background mic/screen capture.
-- Fast path before model: deterministic commands use zero model calls and zero screenshots.
+- Fast path before model: deterministic commands use zero model calls and zero screenshots
+  (only the explicit `screenshot`/`copy_region` fast-path command may capture; `record`
+  requires `record_enabled`).
 - Rust + GPUI only; no WebView/Electron/JS frontend.
 - Model gets a typed action schema, never shell/web/SQL/credentials; risky model actions
   require local approval; screen content is untrusted.

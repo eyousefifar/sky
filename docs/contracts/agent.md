@@ -58,10 +58,12 @@ bump session and return Denied; model cannot self-confirm) → execute via drive
 host; check epoch after each action; collect executed actions. If any step mutates state:
 capture fresh frame, compare hash to previous frame, set `screen_changed` + observation
 ("changed…" / "unchanged, do not repeat failing action…"), continue next round with fresh
-frame. Non-mutating steps continue. Before executing a batch, if it is identical to the
-previous round's batch and contains a mutating action, do not execute it again (treat as
-completion with current answer/actions) to prevent toggle/click loops. Exceeding
-`max_rounds` → explicit error. Stop/takeover cancel via epoch.
+frame. Non-mutating steps continue. Before executing a batch, compare its mutating-action
+subsequence to the previous round's; if identical and non-empty, do not execute it again
+(treat as completion with current answer/actions) to prevent toggle/click loops even when
+overlay marks differ. Exceeding `max_rounds` → explicit error, except if the final round
+executed only non-mutating actions (overlay marks/wait), in which case return completion
+with accumulated actions/answer. Stop/takeover cancel via epoch.
 
 ## R-AGENT-4 Guard/approval (`Guard`)
 
@@ -102,7 +104,7 @@ with adapters (`ChatModelAdapter`/`LocalChatModel` resolving the dynamically loa
 endpoint, `PlatformDriver`, `Approver` from review UI/state, `OverlaySink`, `TurnHost`) on
 its dedicated worker and dispatch UI/voice/IPC turns through it. `sky-app` must not send
 raw prompts via its own HTTP client, must not use a second turn/guard loop, and must not
-advertise model/mic controls that are stubs. Model operations (download/load/stop) and
-speech (mic/ASR/TTS/barge-in) are wired through the same production path; TurnHost
-bar-overlap/focus wiring remains S5, and live end-to-end smoke is tracked in `STATE.md`/
-`docs/open-questions.md`.
+advertise model/mic controls that are stubs. Model operations (download/load/stop,
+serialized) and speech (mic/ASR/TTS/barge-in) are wired through the same production path;
+TurnHost bar-overlap hide/restore is wired; remaining live smoke/key-focus takeover is
+tracked in `STATE.md`/`docs/open-questions.md`.

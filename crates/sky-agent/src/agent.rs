@@ -57,7 +57,9 @@ pub trait TurnHost {
     fn restore_bar(&mut self) {}
     fn copy_screenshot(&mut self, frame: &Frame, rect: Option<NormRect>) -> Result<(), SkyError> {
         let _ = (frame, rect);
-        Ok(())
+        Err(SkyError::Unavailable(
+            "copy_screenshot is not implemented by this host".into(),
+        ))
     }
     fn record_screen(&mut self, seconds: i64) -> Result<(), SkyError> {
         let _ = seconds;
@@ -413,7 +415,8 @@ impl Agent {
         let mut actions_all: Vec<Action> = Vec::new();
         let mut correction_used = false;
         let mut answer_accum = String::new();
-        let mut last_batch: Option<Vec<Action>> = None;
+        let mut last_mutating: Option<Vec<Action>> = None;
+        let mut last_batch_non_mutating = false;
 
         if kind == TurnKind::AskAct {
             guard.check()?;
@@ -504,10 +507,12 @@ impl Agent {
                 }
                 return Err(SkyError::Action(e));
             }
-            // Do not execute the exact same batch twice in a row: a repeated
-            // proposal after a successful batch is treated as completion (or
-            // a loop), preventing double toggles/clicks.
-            if last_batch.as_ref() == Some(&steps) && steps.iter().any(mutates) {
+            // Do not execute the same mutating action sequence twice in a row:
+            // repeated proposals after a successful batch are treated as
+            // completion (or a loop), preventing double toggles/clicks even if
+            // non-mutating overlay marks differ between rounds.
+            let mutating: Vec<Action> = steps.iter().filter(|s| mutates(s)).cloned().collect();
+            if !mutating.is_empty() && last_mutating.as_ref() == Some(&mutating) {
                 let text = if answer_accum.is_empty() {
                     "Repeated action batch skipped; no further actions needed.".to_string()
                 } else {
@@ -523,6 +528,15 @@ impl Agent {
             for step in &steps {
                 guard.check()?;
                 if needs_review(step) {
+                    // Track the active window so Guard cancels a pending
+                    // approval if the target window changes.
+                    let window = self
+                        .driver
+                        .active_window()
+                        .ok()
+                        .flatten()
+                        .map(|w| format!("{}:{}", w.app, w.title));
+                    self.guard.set_window(window);
                     let decision = self.guard.propose_model_action(step.clone(), now_ms())?;
                     let allowed = match decision {
                         GuardDecision::ExecuteNow => true,
@@ -599,7 +613,21 @@ impl Agent {
                 observation = Some("Non-mutating actions executed.".to_string());
                 screen_changed = Some(false);
             }
-            last_batch = Some(steps);
+            last_batch_non_mutating = mutating.is_empty();
+            if !mutating.is_empty() {
+                last_mutating = Some(mutating);
+            }
+        }
+        if last_batch_non_mutating && !actions_all.is_empty() {
+            let text = if answer_accum.is_empty() {
+                "Done".to_string()
+            } else {
+                answer_accum
+            };
+            let mut out = TurnOutcome::done("ask_act", text);
+            out.rounds = self.settings.max_rounds;
+            out.actions = actions_all;
+            return Ok(out);
         }
         Err(SkyError::Backend(format!(
             "task exceeded {} model rounds",
@@ -1645,16 +1673,11 @@ mod tests {
     #[test]
     fn round_cap_is_enforced() {
         let replies = (0..10)
-            .map(|_| {
-                Ok(
-                    json!({"steps": [{"action": "label", "text": "x", "x": 500, "y": 400}]})
-                        .to_string(),
-                )
-            })
+            .map(|i| Ok(json!({"steps": [{"action": "scroll", "dy": 10 + i}]}).to_string()))
             .collect();
         let model = ScriptModel::new(replies);
         let driver = setup_driver();
-        let mut agent = Agent::new(model, driver).with_settings(AgentSettings {
+        let mut agent = Agent::new(model, driver.clone()).with_settings(AgentSettings {
             watch_takeover: false,
             max_rounds: 3,
             ..AgentSettings::default()
@@ -1672,7 +1695,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, SkyError::Backend(_)));
-        assert_eq!(overlay.labels.len(), 3);
+        assert_eq!(driver.actions().len(), 3);
     }
 
     #[test]

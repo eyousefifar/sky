@@ -30,8 +30,9 @@ response_format: Option<ResponseFormat{Text|JsonObject|JsonSchema{name,schema,st
 stream: bool, timeout: Option<Duration>, enable_thinking: bool(false) }`.
 `ChatMessage { role: System|User|Assistant, content: Vec<ContentPart{Text{text}|ImageUrl{image_url:{url}}}> }`.
 `ChatResponse { text, model, finish_reason }`. `LocalChatModel::new(endpoint_url, model)`
-accepts loopback `http://` only; rejects redirects, credentials, query strings, non-loopback
-hosts; OpenAI-compatible `/v1/chat/completions` SSE streaming + non-stream JSON; image
+accepts loopback `http://` only (`127.0.0.1`/`localhost`/`[::1]`); rejects redirects,
+credentials, query strings, non-loopback hosts; OpenAI-compatible
+`/v1/chat/completions` SSE streaming + non-stream JSON; image
 data URLs; `chat_template_kwargs.enable_thinking=false` when thinking off; strips
 `<think>...</think>` blocks; cancellation checks during connect/read/generation and maps
 to `SkyError::Cancelled`; timeout enforced. `FakeChatModel` scripts replies/errors/requests
@@ -40,9 +41,11 @@ for tests.
 `ChatModelAdapter` maps `sky_agent::AgentModel::complete(system,user,image,schema,
 max_tokens,cancel)` to `ChatModel` with system/user messages, optional image data URL,
 temperature 0, streaming, timeout (default 120 s), `enable_thinking=false`.
-Known exception: `response_format` JSON schema is skipped when `model_name` contains
-`lfm` (LFM3 native template returned out-of-range coords under generic grammar); prompt,
-parser/retry, and validation still apply. Do not silently skip schema for other models.
+Known exception: `response_format` JSON schema is skipped only when `model_name`
+contains `lfm` AND the schema is the point array (LFM3 native template returned
+out-of-range coords under generic grammar); LFM object action schemas still use constrained
+decoding. Prompt, parser/retry, and validation still apply. Do not silently skip schema for
+other models.
 
 ## R-MODEL-3 llama-server supervisor
 
@@ -64,15 +67,16 @@ parser/retry, and validation still apply. Do not silently skip schema for other 
   new; timeout sets `Error` and does not spawn; `unload()` kills/reaps; state
   `Unloaded|Loading|Ready{model_id,port,url,pid}|Error`; `url()` loopback `/v1`.
   Free loopback port selection (`free_loopback_port`). Logs go to file; structured app
-  events never include pixels/secrets. Remaining work: app download/load/stop + CLI
-  `--download` wiring (S2, OQ-MODEL-5).
+  events never include pixels/secrets. App download/load/stop + CLI `--download` and FIFO
+  operation serialization are wired; live smoke remains (`OQ-MODEL-5`).
 
 ## R-MODEL-4 Loopback HTTP hardening
 
-Loopback URL validation accepts `http://127.0.0.0/8`, `http://localhost`, `http://[::1]`
+Loopback URL validation accepts `http://127.0.0.1`, `http://localhost`, `http://[::1]`
 with optional port/path; rejects https, other hosts, userinfo/credentials, query/fragment,
-control/whitespace chars. HTTP client rejects redirects; response size bounded; endpoints
-carry no secrets. Speech loopback client uses same policy (`R-SPEECH`).
+invalid paths. HTTP client rejects redirects; model provider enforces request/timeout
+bounds; endpoints carry no secrets. Speech loopback client uses same policy with explicit
+16 MiB response cap (`R-SPEECH-6`).
 
 ## R-MODEL-5 Prompt & model I/O (`sky-agent/src/prompt.rs` only)
 

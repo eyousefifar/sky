@@ -100,8 +100,10 @@ codesign --verify --deep --strict --verbose=2 "$APP"
   - tiny-ava v2 candidate: CC-BY-4.0 (not active; attribution required if adopted).
 - Keep `../NOTICE` and `licenses/` in every distribution archive; surface license
   names and the Cilla warning in the app's Settings → About/Licenses view.
-- No weights, secrets, `hf_access_token`, sidecar venvs, or machine-specific absolute
-  paths belong in git or release packages.
+- No weights, secrets, `hf_access_token`, or sidecar venvs belong in git or release
+  packages. Release binaries/packages must not hardcode user/machine paths; docs/setup and
+  eval command references may show observed local paths as provenance examples, with
+  environment variables/config as the portable interface.
 
 ## Validation
 

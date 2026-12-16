@@ -1,9 +1,59 @@
 {
+  "gate": {
+    "acceptance_id": "A-VISION-POINTING",
+    "hits": 7,
+    "hits_ok": true,
+    "min_hits": 6,
+    "ok": true,
+    "p50_ms": 345.5159295,
+    "p50_ok": true,
+    "target": {
+      "fixture_cases": 7,
+      "min_hit_rate": "6/7",
+      "min_hits_on_fixture": 6,
+      "p50_gate_ms": 2500.0,
+      "p50_target_ms": 2000.0
+    },
+    "total": 7
+  },
   "kind": "pointing",
   "max_edge": 0,
   "meta": {
-    "date": "2026-12-16T10:40:15+0330",
-    "machine": "",
+    "acceptance_id": "A-VISION-POINTING",
+    "command": "pointing",
+    "commit": "e40c083",
+    "date": "2026-12-16T12:33:19+0330",
+    "engine": null,
+    "engine_version": "llama.cpp server-cuda sha256:758a9690",
+    "flags": [
+      "--host",
+      "127.0.0.1",
+      "--jinja",
+      "--reasoning-format",
+      "deepseek",
+      "-ngl",
+      "all",
+      "-fa",
+      "on",
+      "-ctk",
+      "q8_0",
+      "-ctv",
+      "q8_0",
+      "-c",
+      "8192",
+      "-np",
+      "1",
+      "--cache-prompt",
+      "--temp",
+      "0"
+    ],
+    "machine": "pop-os",
+    "mmproj_file": "mmproj-LFM3-VL-2B-Q8_0.gguf",
+    "model": "lfm3-vl-2b",
+    "model_file": "LFM3-VL-2B-Q4_K_M.gguf",
+    "note": null,
+    "prompt_version": "fnv1a64:c222ec13e671c6d1",
+    "quant": "Q4_K_M",
     "session": "COSMIC",
     "sky_eval_version": "0.1.0"
   },
@@ -12,13 +62,13 @@
   "run": {
     "hits": 7,
     "image_edge": 0,
-    "median_ms": 340.628428,
+    "median_ms": 345.5159295,
     "model": "lfm3-vl-2b",
     "results": [
       {
         "error": null,
         "hit": true,
-        "ms": 767.927711,
+        "ms": 882.269761,
         "point": [
           793.0,
           903.0
@@ -29,7 +79,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 337.34225299999997,
+        "ms": 348.72578100000004,
         "point": [
           500.0,
           193.0
@@ -40,7 +90,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 345.159897,
+        "ms": 357.846976,
         "point": [
           895.0,
           637.0
@@ -51,7 +101,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 343.914603,
+        "ms": 363.29967400000004,
         "point": [
           850.0,
           437.0
@@ -62,7 +112,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 345.19176899999997,
+        "ms": 342.306078,
         "point": [
           193.0,
           891.0
@@ -73,7 +123,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 188.109155,
+        "ms": 193.532049,
         "point": [
           814.0,
           348.0
@@ -84,7 +134,7 @@
       {
         "error": null,
         "hit": true,
-        "ms": 220.564998,
+        "ms": 228.460505,
         "point": [
           815.0,
           247.0
@@ -95,11 +145,11 @@
     ],
     "stats": {
       "count": 6,
-      "max": 345.19176899999997,
-      "mean": 296.7137791666667,
-      "min": 188.109155,
-      "p50": 340.628428,
-      "p95": 345.19176899999997
+      "max": 363.29967400000004,
+      "mean": 305.69517716666667,
+      "min": 193.532049,
+      "p50": 345.5159295,
+      "p95": 363.29967400000004
     },
     "total": 7
   },

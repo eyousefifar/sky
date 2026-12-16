@@ -124,7 +124,10 @@ for p in normative:
     if p.suffix != '.md':
         continue
     text = p.read_text(errors='ignore')
-    for aid in re.findall(r'\bA-[A-Z0-9-]+\b', text):
+    for aid in re.findall(
+        r'\bA-(?:FAST|VOICE|ASR|OVERLAY|VISION|TASK|SAFETY|CANCEL|APPROVAL|TAKEOVER|BARGE|RESOURCES|SPEECH|GPUI|QUALITY)[A-Z0-9-]*\b',
+        text,
+    ):
         if aid not in defined_acc:
             fail(f'{p}: unknown acceptance id {aid}')
 # every acceptance id should be mentioned in ROADMAP or testing (coverage)

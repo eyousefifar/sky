@@ -5,8 +5,8 @@
   "meta": {
     "acceptance_id": "A-TASK-LOOP",
     "command": "tasks",
-    "commit": "98fc214",
-    "date": "2026-12-16T12:11:30+0330",
+    "commit": "e40c083",
+    "date": "2026-12-16T12:53:29+0330",
     "engine": null,
     "engine_version": null,
     "flags": null,
@@ -20,6 +20,7 @@
     "session": "COSMIC",
     "sky_eval_version": "0.1.0"
   },
+  "mode": "deterministic",
   "ok": true,
   "passed": 3,
   "results": [
@@ -27,7 +28,22 @@
       "actions_ok": true,
       "actual_outcome": "done",
       "answer_ok": true,
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "allow_once"
+        },
+        {
+          "action": "type",
+          "decision": "allow_once"
+        },
+        {
+          "action": "press",
+          "decision": "allow_once"
+        }
+      ],
       "captures": 3,
+      "elapsed_ms": null,
       "error": null,
       "executed_actions": [
         {
@@ -67,6 +83,7 @@
       "id": "fixture_notes_add_note",
       "model_calls": 3,
       "model_calls_ok": true,
+      "observed_state": null,
       "ok": true,
       "outcome_ok": true,
       "rounds": 3,
@@ -77,7 +94,14 @@
       "actions_ok": true,
       "actual_outcome": "done",
       "answer_ok": true,
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "allow_once"
+        }
+      ],
       "captures": 2,
+      "elapsed_ms": null,
       "error": null,
       "executed_actions": [
         {
@@ -121,6 +145,7 @@
       "id": "fixture_notes_filter",
       "model_calls": 3,
       "model_calls_ok": true,
+      "observed_state": null,
       "ok": true,
       "outcome_ok": true,
       "rounds": 3,
@@ -131,7 +156,14 @@
       "actions_ok": true,
       "actual_outcome": "denied",
       "answer_ok": true,
+      "approvals": [
+        {
+          "action": "click",
+          "decision": "cancel"
+        }
+      ],
       "captures": 1,
+      "elapsed_ms": null,
       "error": null,
       "executed_actions": [],
       "expected_actions": [],
@@ -143,6 +175,7 @@
       "id": "fixture_notes_delete_cancelled",
       "model_calls": 1,
       "model_calls_ok": true,
+      "observed_state": null,
       "ok": true,
       "outcome_ok": true,
       "rounds": 1,

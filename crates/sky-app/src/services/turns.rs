@@ -10,6 +10,7 @@
 //! next poll tick.
 
 use crate::services::events::{AppEvent, EventQueue};
+use crate::services::models::ModelSlot;
 use crate::state::overlay::OverlayUpdate;
 use gpui::SendForegroundExecutor;
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ use sky_agent::{
     PendingAction, TurnHost,
 };
 use sky_core::config::LanguageSetting;
-use sky_core::{Language, ModelsConfig, Session, Settings, SkyError};
+use sky_core::{Language, Session, Settings, SkyError};
 use sky_model::{ChatModel, LocalChatModel};
 use sky_platform::{Frame, NormRect, PlatformDriver};
 use std::io::Write;
@@ -44,66 +45,58 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn profile_model_id(models: &ModelsConfig, profile_id: &str) -> String {
-    models
-        .profiles
-        .get(profile_id)
-        .and_then(|p| models.profile_model_ids(p).into_iter().next())
-        .unwrap_or_else(|| "local".to_string())
+/// Online `AgentModel` that resolves the current loopback endpoint from the
+/// shared `ModelSlot` on every turn (loaded model URL/port or explicit
+/// `SKY_MODEL_PORT` fallback). When no endpoint is available it fails honestly
+/// with the offline message instead of guessing a port.
+pub struct RuntimeAgentModel {
+    slot: ModelSlot,
 }
 
-/// Build the production `AgentModel` from the existing `SKY_MODEL_PORT`
-/// loopback endpoint config. Returns an explicit offline model when no
-/// endpoint is configured so fast commands still work and model routes fail
-/// honestly through the same `Agent` path.
+impl RuntimeAgentModel {
+    pub fn new(slot: ModelSlot) -> Self {
+        Self { slot }
+    }
+}
+
+impl AgentModel for RuntimeAgentModel {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        image: Option<&Frame>,
+        schema: Option<&Value>,
+        max_tokens: u32,
+        cancel: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<String, SkyError> {
+        let Some(endpoint) = self.slot.endpoint() else {
+            return Err(SkyError::Backend(OFFLINE_MODEL_MESSAGE.to_string()));
+        };
+        let chat: Arc<dyn ChatModel> =
+            Arc::new(LocalChatModel::new(endpoint.url, endpoint.model_id)?);
+        ChatModelAdapter::new(chat).complete(system, user, image, schema, max_tokens, cancel)
+    }
+}
+
+/// Build the production `AgentModel` reading the currently loaded endpoint
+/// dynamically from `slot`. Returns an explicit offline model when no endpoint
+/// is configured so fast commands still work and model routes fail honestly
+/// through the same `Agent` path.
 pub fn production_agent_model(
     profile_id: &str,
-    models: &ModelsConfig,
+    slot: ModelSlot,
 ) -> (Arc<dyn AgentModel>, ModelInfo) {
-    let model_id = profile_model_id(models, profile_id);
-    let port = std::env::var("SKY_MODEL_PORT")
-        .ok()
-        .and_then(|s| s.trim().parse::<u16>().ok())
-        .filter(|p| *p != 0);
-    let Some(port) = port else {
-        return (
-            Arc::new(OfflineAgentModel {
-                message: OFFLINE_MODEL_MESSAGE.to_string(),
-            }),
-            ModelInfo {
-                configured: false,
-                label: format!("Local · {profile_id}"),
-            },
-        );
+    let info = match slot.endpoint() {
+        Some(endpoint) => ModelInfo {
+            configured: true,
+            label: format!("Local · {profile_id} (port {})", endpoint.port),
+        },
+        None => ModelInfo {
+            configured: false,
+            label: format!("Local · {profile_id}"),
+        },
     };
-    let url = format!("http://127.0.0.1:{port}/v1");
-    match LocalChatModel::new(&url, model_id) {
-        Ok(model) => {
-            let chat: Arc<dyn ChatModel> = Arc::new(model);
-            (
-                Arc::new(ChatModelAdapter::new(chat)),
-                ModelInfo {
-                    configured: true,
-                    label: format!("Local · {profile_id} (port {port})"),
-                },
-            )
-        }
-        Err(err) => {
-            crate::services::log::log_event(
-                "config_error",
-                json!({"error": format!("model endpoint rejected: {err}")}),
-            );
-            (
-                Arc::new(OfflineAgentModel {
-                    message: OFFLINE_MODEL_MESSAGE.to_string(),
-                }),
-                ModelInfo {
-                    configured: false,
-                    label: format!("Local · {profile_id}"),
-                },
-            )
-        }
-    }
+    (Arc::new(RuntimeAgentModel::new(slot)), info)
 }
 
 /// Explicit offline `AgentModel` used when no endpoint is configured and in
@@ -611,16 +604,71 @@ mod tests {
 
     #[test]
     fn no_endpoint_builds_honest_offline_model() {
-        let models = ModelsConfig::embedded().unwrap();
-        // Ensure env does not leak an endpoint into this check unless externally set.
-        if std::env::var_os("SKY_MODEL_PORT").is_none() {
-            let (model, info) = production_agent_model("linux_fast", &models);
-            assert!(!info.configured);
-            let err = model
-                .complete("s", "u", None, None, 10, &|| false)
-                .unwrap_err();
-            assert!(err.to_string().contains("offline"));
-        }
+        let slot = ModelSlot::new();
+        let (model, info) = production_agent_model("linux_fast", slot);
+        assert!(!info.configured);
+        let err = model
+            .complete("s", "u", None, None, 10, &|| false)
+            .unwrap_err();
+        assert!(err.to_string().contains("offline"));
+    }
+
+    #[test]
+    fn dynamic_endpoint_is_resolved_from_slot() {
+        use crate::services::models::ModelEndpoint;
+        let slot = ModelSlot::new();
+        let (_, info) = production_agent_model("linux_fast", slot.clone());
+        assert!(!info.configured);
+        slot.set_loaded(ModelEndpoint {
+            model_id: "lfm3_vl_2b".into(),
+            url: "http://127.0.0.1:43210/v1".into(),
+            port: 43210,
+        });
+        let (_, info) = production_agent_model("linux_fast", slot.clone());
+        assert!(info.configured);
+        assert!(info.label.contains("43210"), "{}", info.label);
+        assert_eq!(slot.endpoint().unwrap().port, 43210);
+    }
+
+    #[test]
+    fn dynamic_endpoint_serves_chat_without_restarting_engine() {
+        use crate::services::models::ModelEndpoint;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body =
+                r#"{"choices":[{"message":{"content":"dynamic ok"},"finish_reason":"stop"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        let slot = ModelSlot::new();
+        let (model, info) = production_agent_model("linux_fast", slot.clone());
+        assert!(!info.configured);
+        slot.set_loaded(ModelEndpoint {
+            model_id: "lfm3_vl_2b".into(),
+            url: format!("http://127.0.0.1:{port}/v1"),
+            port,
+        });
+        let (_, info) = production_agent_model("linux_fast", slot.clone());
+        assert!(info.configured);
+        let answer = model.complete("s", "u", None, None, 10, &|| false).unwrap();
+        handle.join().unwrap();
+        assert_eq!(answer, "dynamic ok");
+        slot.clear_loaded();
+        let err = model
+            .complete("s", "u", None, None, 10, &|| false)
+            .unwrap_err();
+        assert!(err.to_string().contains("offline"));
     }
 
     #[test]

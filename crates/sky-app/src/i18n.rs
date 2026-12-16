@@ -89,9 +89,17 @@ pub fn offline_message(setting: LanguageSetting) -> &'static str {
 
 pub fn voice_unavailable(setting: LanguageSetting) -> &'static str {
     if is_persian(setting) {
-        "ورودی صوتی در این نسخه وصل نیست — فرمان را تایپ کنید"
+        "ورودی صوتی در دسترس نیست"
     } else {
-        "Voice input isn't wired in this build yet — type a command instead"
+        "Voice input unavailable"
+    }
+}
+
+pub fn status_starting_mic(setting: LanguageSetting) -> &'static str {
+    if is_persian(setting) {
+        "در حال شروع ضبط صدا…"
+    } else {
+        "Starting microphone…"
     }
 }
 

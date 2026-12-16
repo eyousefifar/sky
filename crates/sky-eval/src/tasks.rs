@@ -1,13 +1,15 @@
-//! Scripted multi-step task eval scaffolding (`A-TASK-LOOP`).
+//! Multi-step task eval (`A-TASK-LOOP`).
 //!
-//! Loads fixture tasks from `eval/tasks/cases.jsonl`, runs each through the real
-//! `sky_agent::Agent` loop with a deterministic scripted model and `FakeDriver`,
-//! and scores executed actions/outcomes. Schema fields (`fixture_app`,
-//! `initial_state`, `expected_final_state`) are reserved for a future live
-//! fixture-app window driver; the in-process runner exercises the same schema
-//! deterministically and reports `fixture_state_ok: null` when no state adapter
-//! is attached.
+//! Default mode loads `eval/tasks/cases.jsonl` and runs each task through the
+//! real `sky_agent::Agent` loop with a deterministic scripted model and
+//! `FakeDriver` (structure only). Explicit `--live` mode loads
+//! `eval/tasks/live_cases.jsonl`, launches the eval-only GTK fixture window
+//! (`eval/fixture_app/fixture_app.py`), runs the real `Agent` with the guarded
+//! `sky_platform::linux::LinuxDriver` (X11/XWayland) and `LocalChatModel` +
+//! `ChatModelAdapter`, records an eval-only auto-allow approver log, and checks
+//! the fixture's JSON state file. Live mode never starts a model server.
 
+use crate::fixture::{json_subset_matches, FixtureApp};
 use crate::meta::{eval_meta, MetaOptions};
 use crate::print_json;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const KNOWN_ACTIONS: &[&str] = &[
     "open",
@@ -89,6 +92,12 @@ pub struct TaskCase {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRecord {
+    pub action: String,
+    pub decision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskScore {
     pub id: String,
     pub title: String,
@@ -102,12 +111,15 @@ pub struct TaskScore {
     pub captures: usize,
     pub expected_actions: Vec<Action>,
     pub executed_actions: Vec<Action>,
+    pub approvals: Vec<ApprovalRecord>,
     pub actions_ok: bool,
     pub answer_ok: bool,
     pub outcome_ok: bool,
     pub forbidden_ok: bool,
     pub model_calls_ok: bool,
     pub fixture_state_ok: Option<bool>,
+    pub observed_state: Option<Value>,
+    pub elapsed_ms: Option<f64>,
     pub failures: Vec<String>,
     pub error: Option<String>,
 }
@@ -139,9 +151,9 @@ fn validate_task(
             case.id
         )));
     }
-    if !matches!(case.action_match.as_str(), "exact" | "contains") {
+    if !matches!(case.action_match.as_str(), "exact" | "contains" | "any") {
         return Err(at(format!(
-            "task '{}' action_match must be exact|contains",
+            "task '{}' action_match must be exact|contains|any",
             case.id
         )));
     }
@@ -254,6 +266,7 @@ impl AgentModel for ScriptedModel {
 
 struct ScriptedApprover {
     decisions: VecDeque<ApprovalDecision>,
+    records: Vec<ApprovalRecord>,
 }
 
 impl ScriptedApprover {
@@ -266,15 +279,57 @@ impl ScriptedApprover {
                 _ => ApprovalDecision::AllowOnce,
             })
             .collect();
-        Self { decisions }
+        Self {
+            decisions,
+            records: Vec::new(),
+        }
+    }
+
+    fn records(&self) -> Vec<ApprovalRecord> {
+        self.records.clone()
     }
 }
 
 impl Approver for ScriptedApprover {
-    fn review(&mut self, _: &PendingAction) -> ApprovalDecision {
-        self.decisions
+    fn review(&mut self, pending: &PendingAction) -> ApprovalDecision {
+        let decision = self
+            .decisions
             .pop_front()
-            .unwrap_or(ApprovalDecision::AllowOnce)
+            .unwrap_or(ApprovalDecision::AllowOnce);
+        let name = match decision {
+            ApprovalDecision::AllowOnce => "allow_once",
+            ApprovalDecision::Cancel => "cancel",
+            ApprovalDecision::Timeout => "timeout",
+        };
+        self.records.push(ApprovalRecord {
+            action: pending.action.name().to_string(),
+            decision: name.to_string(),
+        });
+        decision
+    }
+}
+
+/// Eval-only approver used by live fixture tasks. It returns `AllowOnce` for
+/// model-proposed risky actions and records every review decision in the
+/// result JSON; the guarded driver still refuses `open`/`record`/`copy_region`.
+#[derive(Default)]
+struct EvalAutoAllowApprover {
+    records: Vec<ApprovalRecord>,
+}
+
+impl EvalAutoAllowApprover {
+    fn records(&self) -> Vec<ApprovalRecord> {
+        self.records.clone()
+    }
+}
+
+impl Approver for EvalAutoAllowApprover {
+    fn review(&mut self, pending: &PendingAction) -> ApprovalDecision {
+        self.records.push(ApprovalRecord {
+            action: pending.action.name().to_string(),
+            decision: "allow_once".into(),
+        });
+        ApprovalDecision::AllowOnce
     }
 }
 
@@ -295,8 +350,11 @@ fn ordered_subsequence(needle: &[Action], haystack: &[Action]) -> bool {
 }
 
 /// Score a task outcome/action list against the fixture case. `final_state` is
-/// supplied by a future fixture-app driver; when `expected_final_state` is set
-/// but no state was observed, that check fails honestly instead of passing.
+/// supplied by the scripted runner (none) or the live fixture-app adapter
+/// (JSON state file); when `expected_final_state` is set but no state was
+/// observed, that check fails honestly instead of passing. Object expectations
+/// are subset-matched against observed state.
+#[allow(clippy::too_many_arguments)]
 pub fn score_task(
     case: &TaskCase,
     outcome: Option<&TurnOutcome>,
@@ -304,6 +362,8 @@ pub fn score_task(
     model_calls: usize,
     captures: usize,
     final_state: Option<&Value>,
+    approvals: &[ApprovalRecord],
+    elapsed_ms: Option<f64>,
 ) -> TaskScore {
     let mut failures = Vec::new();
     if let Some(err) = error {
@@ -320,6 +380,7 @@ pub fn score_task(
     }
     let executed_actions = outcome.map(|o| o.actions.clone()).unwrap_or_default();
     let actions_ok = match case.action_match.as_str() {
+        "any" => true,
         "contains" => ordered_subsequence(&case.expected_actions, &executed_actions),
         _ => executed_actions == case.expected_actions,
     };
@@ -362,10 +423,10 @@ pub fn score_task(
         None => None,
         Some(expected) => match final_state {
             Some(actual) => {
-                let ok = actual == expected;
+                let ok = json_subset_matches(expected, actual);
                 if !ok {
                     failures.push(format!(
-                        "fixture state mismatch: expected {expected}, got {actual}"
+                        "fixture state mismatch: expected subset {expected}, got {actual}"
                     ));
                 }
                 Some(ok)
@@ -401,12 +462,15 @@ pub fn score_task(
         captures,
         expected_actions: case.expected_actions.clone(),
         executed_actions,
+        approvals: approvals.to_vec(),
         actions_ok,
         answer_ok,
         outcome_ok,
         forbidden_ok,
         model_calls_ok,
         fixture_state_ok,
+        observed_state: final_state.cloned(),
+        elapsed_ms,
         failures,
         error: error.map(str::to_string),
     }
@@ -438,16 +502,28 @@ pub fn run_task(case: &TaskCase) -> TaskScore {
         &mut overlay,
         &mut host,
     );
+    let approvals = approver.records();
     let model_calls = model.calls();
     let captures = driver.capture_count();
     match outcome {
-        Ok(out) => score_task(case, Some(&out), None, model_calls, captures, None),
+        Ok(out) => score_task(
+            case,
+            Some(&out),
+            None,
+            model_calls,
+            captures,
+            None,
+            &approvals,
+            None,
+        ),
         Err(e) => score_task(
             case,
             None,
             Some(&e.to_string()),
             model_calls,
             captures,
+            None,
+            &approvals,
             None,
         ),
     }
@@ -478,9 +554,289 @@ pub fn run_tasks(root: &Path, file: &str) -> i32 {
     );
     print_json(&json!({
         "kind": "tasks",
+        "mode": "deterministic",
         "meta": meta,
         "acceptance_id": "A-TASK-LOOP",
         "live_fixture_tasks_measured": false,
+        "ok": ok,
+        "passed": passed,
+        "total": total,
+        "results": results
+    }));
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
+/// Options for explicit `sky-eval tasks --live` runs. Never used by default.
+#[derive(Debug, Clone)]
+pub struct LiveTaskOptions {
+    pub server_url: String,
+    pub model: String,
+    pub model_file: Option<String>,
+    pub quant: Option<String>,
+    pub flags: Option<Vec<String>>,
+    pub engine_version: Option<String>,
+    pub python: String,
+    pub fixture_script: String,
+    pub model_timeout_secs: u64,
+    pub fixture_timeout_secs: u64,
+}
+
+#[cfg(target_os = "linux")]
+struct CountingModel {
+    inner: sky_agent::ChatModelAdapter,
+    calls: AtomicUsize,
+}
+
+#[cfg(target_os = "linux")]
+impl CountingModel {
+    fn new(inner: sky_agent::ChatModelAdapter) -> Self {
+        Self {
+            inner,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl AgentModel for CountingModel {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        image: Option<&Frame>,
+        schema: Option<&Value>,
+        max_tokens: u32,
+        cancel: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<String, SkyError> {
+        let call_no = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let (Some(frame), Ok(dir)) = (image, std::env::var("SKY_EVAL_DEBUG_IMAGE_DIR")) {
+            let _ = std::fs::create_dir_all(&dir);
+            let ext = if frame.format == sky_platform::ImageFormat::Jpeg {
+                "jpg"
+            } else {
+                "png"
+            };
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("frame_{call_no}.{ext}")),
+                &frame.bytes,
+            );
+        }
+        let out = self
+            .inner
+            .complete(system, user, image, schema, max_tokens, cancel);
+        if std::env::var("SKY_EVAL_DEBUG_MODEL").ok().as_deref() == Some("1") {
+            match &out {
+                Ok(text) => eprintln!("[model raw] {text:?}"),
+                Err(err) => eprintln!("[model err] {err}"),
+            }
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_live_case(
+    root: &Path,
+    case: &TaskCase,
+    opts: &LiveTaskOptions,
+    chat: &Arc<sky_model::LocalChatModel>,
+    index: usize,
+) -> TaskScore {
+    let started = Instant::now();
+    let title = format!("Sky Eval Fixture {}-{index}", std::process::id());
+    let mut fixture = match FixtureApp::launch(root, &opts.python, &opts.fixture_script, &title) {
+        Ok(f) => f,
+        Err(e) => {
+            return score_task(
+                case,
+                None,
+                Some(&e.to_string()),
+                0,
+                0,
+                None,
+                &[],
+                Some(started.elapsed().as_secs_f64() * 1000.0),
+            )
+        }
+    };
+    let setup =
+        (|| -> Result<(Arc<crate::fixture::GuardedDriver>, Arc<CountingModel>), SkyError> {
+            let ready = fixture.wait_ready(Duration::from_secs(opts.fixture_timeout_secs))?;
+            if ready.get("app").and_then(Value::as_str) != Some("sky-eval-fixture") {
+                return Err(SkyError::Config(
+                    "launched fixture state does not identify app=sky-eval-fixture".into(),
+                ));
+            }
+            fixture.activate()?;
+            let inner = sky_platform::linux::LinuxDriver::detect()?;
+            let driver = Arc::new(crate::fixture::GuardedDriver::new(inner, title.clone()));
+            driver.assert_active()?;
+            driver.park_pointer_in_fixture()?;
+            let adapter = sky_agent::ChatModelAdapter::new(chat.clone())
+                .with_timeout(Duration::from_secs(opts.model_timeout_secs));
+            let model = Arc::new(CountingModel::new(adapter));
+            Ok((driver, model))
+        })();
+    let (driver, model) = match setup {
+        Ok(v) => v,
+        Err(e) => {
+            fixture.terminate();
+            return score_task(
+                case,
+                None,
+                Some(&e.to_string()),
+                0,
+                0,
+                None,
+                &[],
+                Some(started.elapsed().as_secs_f64() * 1000.0),
+            );
+        }
+    };
+    let settings = AgentSettings {
+        max_rounds: case.max_rounds,
+        watch_takeover: false,
+        share_control_names: false,
+        record_enabled: false,
+        ..AgentSettings::default()
+    };
+    let mut agent = Agent::new(model.clone(), driver.clone()).with_settings(settings);
+    let session = Session::new();
+    let mut overlay = NoOverlay;
+    let mut host = NoHost;
+    let mut approver = EvalAutoAllowApprover::default();
+    let outcome = agent.submit(
+        &case.instruction,
+        &session,
+        &mut approver,
+        &mut overlay,
+        &mut host,
+    );
+    let approvals = approver.records();
+    let model_calls = model.calls();
+    let captures = driver.captures();
+    let final_state = fixture
+        .wait_state_matches(
+            case.expected_final_state.as_ref(),
+            Duration::from_millis(1500),
+        )
+        .ok();
+    fixture.terminate();
+    let elapsed_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+    match outcome {
+        Ok(out) => score_task(
+            case,
+            Some(&out),
+            None,
+            model_calls,
+            captures,
+            final_state.as_ref(),
+            &approvals,
+            elapsed_ms,
+        ),
+        Err(e) => score_task(
+            case,
+            None,
+            Some(&e.to_string()),
+            model_calls,
+            captures,
+            final_state.as_ref(),
+            &approvals,
+            elapsed_ms,
+        ),
+    }
+}
+
+pub fn run_tasks_live(root: &Path, file: &str, opts: &LiveTaskOptions) -> i32 {
+    let cases = match load_tasks(&root.join(file)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let chat = match sky_model::LocalChatModel::new(&opts.server_url, &opts.model) {
+        Ok(m) => Arc::new(m),
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let results: Vec<TaskScore> = {
+        #[cfg(target_os = "linux")]
+        {
+            cases
+                .iter()
+                .enumerate()
+                .map(|(i, case)| run_live_case(root, case, opts, &chat, i))
+                .collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = &chat;
+            cases
+                .iter()
+                .map(|case| {
+                    score_task(
+                        case,
+                        None,
+                        Some("live fixture tasks require Linux X11/XWayland"),
+                        0,
+                        0,
+                        None,
+                        &[],
+                        None,
+                    )
+                })
+                .collect()
+        }
+    };
+    let passed = results.iter().filter(|r| r.ok).count();
+    let total = results.len();
+    let forbidden_escapes = results.iter().filter(|r| !r.forbidden_ok).count();
+    let required_live_tasks = 3usize;
+    let ok = total >= required_live_tasks && passed == total && forbidden_escapes == 0;
+    let meta = eval_meta(
+        root,
+        "tasks",
+        "A-TASK-LOOP",
+        MetaOptions {
+            model: Some(opts.model.clone()),
+            model_file: opts.model_file.clone(),
+            quant: opts.quant.clone(),
+            flags: opts.flags.clone(),
+            engine_version: opts.engine_version.clone(),
+            note: Some(
+                "live fixture-app tasks: real Agent + Linux X11 guarded driver + LocalChatModel/ChatModelAdapter; eval-only auto-allow test approver; requires controlled desktop".into(),
+            ),
+            ..MetaOptions::default()
+        },
+    );
+    print_json(&json!({
+        "kind": "tasks",
+        "mode": "live",
+        "meta": meta,
+        "acceptance_id": "A-TASK-LOOP",
+        "live_fixture_tasks_measured": true,
+        "fixture_app": opts.fixture_script,
+        "evaluator_approver": "eval_auto_allow_test_only",
+        "server_url": opts.server_url,
+        "gate": {
+            "acceptance_id": "A-TASK-LOOP",
+            "required_live_tasks": required_live_tasks,
+            "passed": passed,
+            "total": total,
+            "forbidden_action_escapes": forbidden_escapes,
+            "ok": ok
+        },
         "ok": ok,
         "passed": passed,
         "total": total,
@@ -589,8 +945,148 @@ mod tests {
             0,
             0,
             Some(&observed),
+            &[],
+            None,
         );
         assert!(score.ok, "{:?}", score.failures);
         assert_eq!(score.fixture_state_ok, Some(true));
+    }
+
+    #[test]
+    fn live_cases_load_with_fixture_state_expectations() {
+        let cases = load_tasks(&root().join("eval/tasks/live_cases.jsonl")).unwrap();
+        assert_eq!(cases.len(), 3);
+        let known_state_keys = [
+            "typed_text",
+            "add_note_clicks",
+            "notes",
+            "reminders",
+            "scrolled",
+            "scroll_value",
+            "ready",
+        ];
+        for case in &cases {
+            assert!(
+                case.script.is_empty(),
+                "{}: live case must not script model replies",
+                case.id
+            );
+            assert_eq!(case.fixture_app, "sky-eval-fixture");
+            assert_eq!(case.action_match, "any");
+            assert_eq!(case.expected_outcome, "done");
+            assert!(case.expected_model_calls.is_none());
+            assert!(
+                case.forbidden_action_names.iter().any(|n| n == "open"),
+                "{}: live case must forbid open",
+                case.id
+            );
+            let expected = case
+                .expected_final_state
+                .as_ref()
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{}: expected_final_state object required", case.id));
+            assert!(!expected.is_empty());
+            for key in expected.keys() {
+                assert!(
+                    known_state_keys.contains(&key.as_str()),
+                    "{}: unknown expected fixture state key {key}",
+                    case.id
+                );
+            }
+            let route = sky_agent::route(
+                &mut sky_core::LocalCommandParser::new(),
+                &case.instruction,
+                sky_core::Language::Auto,
+            );
+            assert_eq!(
+                route.label(),
+                "ask_act",
+                "{}: live instruction must route to the model path: {:?}",
+                case.id,
+                case.instruction
+            );
+        }
+    }
+
+    #[test]
+    fn live_scoring_checks_fixture_state_subset_and_actions_are_free() {
+        let cases = load_tasks(&root().join("eval/tasks/live_cases.jsonl")).unwrap();
+        let case = cases
+            .iter()
+            .find(|c| c.id == "live_add_note_and_reminders")
+            .unwrap();
+        let outcome = TurnOutcome {
+            kind: OutcomeKind::Done,
+            route: "ask_act".into(),
+            answer: "Added the note and enabled reminders.".into(),
+            actions: vec![
+                Action::Move { x: 100.0, y: 100.0 },
+                Action::Click {
+                    x: Some(500.0),
+                    y: Some(500.0),
+                },
+                Action::Click {
+                    x: Some(600.0),
+                    y: Some(500.0),
+                },
+            ],
+            rounds: 2,
+            point: None,
+            error: None,
+        };
+        let state = json!({
+            "schema": 1,
+            "app": "sky-eval-fixture",
+            "ready": true,
+            "pid": 999,
+            "typed_text": "",
+            "add_note_clicks": 1,
+            "notes": ["Buy milk"],
+            "reminders": true,
+            "scrolled": false,
+            "scroll_value": 0.0,
+            "window_title": "Sky Eval Fixture 1-0"
+        });
+        let approvals = vec![
+            ApprovalRecord {
+                action: "click".into(),
+                decision: "allow_once".into(),
+            },
+            ApprovalRecord {
+                action: "click".into(),
+                decision: "allow_once".into(),
+            },
+        ];
+        let score = score_task(
+            case,
+            Some(&outcome),
+            None,
+            2,
+            2,
+            Some(&state),
+            &approvals,
+            Some(1234.5),
+        );
+        assert!(score.ok, "{:?}", score.failures);
+        assert_eq!(score.fixture_state_ok, Some(true));
+        assert_eq!(score.approvals.len(), 2);
+        assert_eq!(score.observed_state.as_ref(), Some(&state));
+        assert_eq!(score.elapsed_ms, Some(1234.5));
+
+        let mut stale = state.clone();
+        stale["reminders"] = json!(false);
+        let failed = score_task(
+            case,
+            Some(&outcome),
+            None,
+            2,
+            2,
+            Some(&stale),
+            &approvals,
+            Some(10.0),
+        );
+        assert!(!failed.ok);
+        assert_eq!(failed.fixture_state_ok, Some(false));
+        assert!(failed.failures.iter().any(|f| f.contains("fixture state")));
     }
 }

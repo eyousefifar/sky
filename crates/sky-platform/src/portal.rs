@@ -12,8 +12,10 @@
 //! Response signals are awaited with a bounded timeout and pending requests are
 //! closed (`Request.Close`) on timeout so probe/agent work never hangs on an
 //! interactive consent dialog. Sessions are closed on failure and on `Drop`.
-//! Restore tokens are reused only in-memory within the process (not persisted
-//! to disk yet); no permission is reported as granted until a session exists.
+//! Restore tokens returned by `Start` are cached at
+//! `${XDG_CACHE_HOME:-$HOME/.cache}/sky/portal-restore-token` (0600, atomic,
+//! symlink-safe) and passed back on the next session request; no permission is
+//! reported as granted until a session exists.
 
 use crate::geometry::DisplayGeometry;
 use crate::linux::{self, LinuxDriver};
@@ -22,6 +24,8 @@ use crate::traits::{
 };
 use sky_core::SkyError;
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -49,6 +53,14 @@ const DEVICE_POINTER: u32 = 2;
 const MAX_SCREENSHOT_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_CONSENT_TIMEOUT_SECS: u64 = 30;
 const PROBE_TIMEOUT_MS: u64 = 1500;
+const RESTORE_TOKEN_FILE: &str = "portal-restore-token";
+const MAX_RESTORE_TOKEN_LEN: usize = 4096;
+const PERSIST_MODE_DO_NOT: u32 = 0;
+const PERSIST_MODE_PERSISTENT: u32 = 2;
+// Linux O_NOFOLLOW (x86_64/aarch64); used to avoid following a final symlink
+// when reading/writing the restore-token cache file.
+#[cfg(target_os = "linux")]
+const O_NOFOLLOW: i32 = 0o400000;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -76,6 +88,159 @@ pub fn is_wayland_session(session_type: &str, wayland_display: Option<&str>) -> 
 /// Pure portal selection check.
 pub fn portal_usable(caps: &PortalCapabilities) -> bool {
     caps.usable()
+}
+
+/// Resolve the persistent portal restore-token cache path from env values:
+/// `${XDG_CACHE_HOME:-$HOME/.cache}/sky/portal-restore-token`.
+pub fn restore_token_path_from(cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let cache = cache_home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })?;
+    Some(cache.join("sky").join(RESTORE_TOKEN_FILE))
+}
+
+fn restore_token_path() -> Option<PathBuf> {
+    restore_token_path_from(
+        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+fn validate_restore_token(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_RESTORE_TOKEN_LEN
+        || !trimmed.chars().all(|c| c.is_ascii_graphic())
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let check_dir = |path: &Path| -> std::io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "portal token cache dir must be a real directory (not a symlink)",
+            ));
+        }
+        Ok(())
+    };
+    match fs::symlink_metadata(dir) {
+        Ok(_) => check_dir(dir)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut builder = fs::DirBuilder::new();
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_dir(dir)?,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(err) => return Err(err),
+    }
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    Ok(())
+}
+
+pub(crate) fn load_restore_token_from(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    if meta.len() > (MAX_RESTORE_TOKEN_LEN as u64) + 2 {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    validate_restore_token(&text)
+}
+
+pub(crate) fn save_restore_token_to(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let token = validate_restore_token(token).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid portal restore token",
+        )
+    })?;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restore token path has no parent",
+        )
+    })?;
+    ensure_private_dir(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(RESTORE_TOKEN_FILE);
+    let n = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{n}", std::process::id()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        #[cfg(target_os = "linux")]
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let mut file = opts.open(&tmp_path)?;
+    let write_result = (|| -> std::io::Result<()> {
+        file.write_all(token.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    // Best-effort directory sync for crash durability.
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn load_restore_token() -> Option<String> {
+    restore_token_path().and_then(|path| load_restore_token_from(&path))
+}
+
+fn store_restore_token(token: &str) {
+    if let Some(path) = restore_token_path() {
+        let _ = save_restore_token_to(&path, token);
+    }
 }
 
 /// Pure helper for the portal's request object path (`<sender>` is the unique
@@ -347,9 +512,11 @@ fn portal_error(action: &str, err: impl std::fmt::Display) -> SkyError {
 }
 
 async fn close_object(conn: &Connection, path: &str, interface: &str) {
-    let _ = conn
-        .call_method(Some(PORTAL_DEST), path, Some(interface), "Close", &())
-        .await;
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        conn.call_method(Some(PORTAL_DEST), path, Some(interface), "Close", &()),
+    )
+    .await;
 }
 
 async fn portal_request<F>(
@@ -441,8 +608,10 @@ struct PortalInner {
 
 /// Linux Wayland/COSMIC portal driver.
 pub struct CosmicPortalDriver {
-    runtime: tokio::runtime::Runtime,
+    // Keep inner (zbus connection/session) before runtime so the connection is
+    // dropped while its reactor runtime is still alive.
     inner: Mutex<PortalInner>,
+    runtime: tokio::runtime::Runtime,
     x11: Option<LinuxDriver>,
     capabilities: PortalCapabilities,
 }
@@ -494,13 +663,13 @@ impl CosmicPortalDriver {
         }
         let x11 = LinuxDriver::detect().ok();
         Ok(Self {
-            runtime,
             inner: Mutex::new(PortalInner {
                 conn: Some(conn),
                 session: None,
-                restore_token: None,
+                restore_token: load_restore_token(),
                 tracked_pointer: (500.0, 500.0),
             }),
+            runtime,
             x11,
             capabilities,
         })
@@ -567,7 +736,10 @@ impl CosmicPortalDriver {
                 Err(err) => Err(err),
             }
         })?;
-        inner.restore_token = started.1.clone().or(inner.restore_token.take());
+        if let Some(token) = started.1 {
+            store_restore_token(&token);
+            inner.restore_token = Some(token);
+        }
         let session = started.0;
         inner.session = Some(session.clone());
         Ok(session)
@@ -629,12 +801,17 @@ async fn start_remote_session(
         .map(|p| p.to_owned())
         .map_err(|e| SkyError::Backend(format!("invalid portal session handle: {e}")))?;
 
+    let persist_mode = if restore_token_path().is_some() {
+        PERSIST_MODE_PERSISTENT
+    } else {
+        PERSIST_MODE_DO_NOT
+    };
     // SelectDevices: keyboard + pointer.
     let select_token = fresh_token("devices");
     let mut select_opts = opt_map([
         ("handle_token", Value::from(select_token.clone())),
         ("types", Value::from(DEVICE_KEYBOARD | DEVICE_POINTER)),
-        ("persist_mode", Value::from(0u32)),
+        ("persist_mode", Value::from(persist_mode)),
     ]);
     if let Some(token) = restore_token {
         select_opts.insert("restore_token".into(), Value::from(token.to_string()));
@@ -670,7 +847,7 @@ async fn start_remote_session(
             ("types", Value::from(1u32)), // Monitor
             ("multiple", Value::from(false)),
             ("cursor_mode", Value::from(1u32)), // Hidden
-            ("persist_mode", Value::from(0u32)),
+            ("persist_mode", Value::from(persist_mode)),
         ]);
         if let Some(token) = restore_token {
             source_opts.insert("restore_token".into(), Value::from(token.to_string()));
@@ -937,8 +1114,13 @@ impl PlatformDriver for CosmicPortalDriver {
             .ok_or_else(|| SkyError::Backend("portal screenshot response had no uri".into()))?;
         let path = parse_screenshot_uri(&uri)
             .ok_or_else(|| SkyError::Backend("portal screenshot returned a non-file URI".into()))?;
-        let meta = std::fs::metadata(&path)
+        let meta = fs::symlink_metadata(&path)
             .map_err(|e| SkyError::Backend(format!("portal screenshot file metadata: {e}")))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(SkyError::Backend(
+                "portal screenshot path is not a regular file".into(),
+            ));
+        }
         if meta.len() > MAX_SCREENSHOT_BYTES {
             return Err(SkyError::Backend(format!(
                 "portal screenshot file is too large ({} bytes)",
@@ -946,6 +1128,9 @@ impl PlatformDriver for CosmicPortalDriver {
             )));
         }
         let bytes = read_capture_file(&path)?;
+        // Sky capture is internal (model/overlay input); do not leave a new
+        // screenshot file in the user's Pictures directory after reading it.
+        let _ = fs::remove_file(&path);
         encode_frame_from_capture(bytes)
     }
 
@@ -1156,8 +1341,28 @@ impl PlatformDriver for CosmicPortalDriver {
 }
 
 fn read_capture_file(path: &Path) -> Result<Vec<u8>, SkyError> {
-    std::fs::read(path)
-        .map_err(|e| SkyError::Backend(format!("portal screenshot file read failed: {e}")))
+    // Bound the read to the same cap checked from metadata (portal file is
+    // small, but this keeps a swapped/replaced path from being unbounded).
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| SkyError::Backend(format!("portal screenshot file open failed: {e}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SCREENSHOT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SkyError::Backend(format!("portal screenshot file read failed: {e}")))?;
+    if bytes.len() as u64 > MAX_SCREENSHOT_BYTES {
+        return Err(SkyError::Backend(
+            "portal screenshot file exceeded size cap".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 impl Drop for CosmicPortalDriver {
@@ -1172,12 +1377,16 @@ impl Drop for CosmicPortalDriver {
             }
         };
         if let Some((conn, path)) = to_close {
-            self.runtime.block_on(async move {
-                let _ = tokio::time::timeout(Duration::from_millis(300), async move {
-                    close_session(&conn, &path).await;
-                })
-                .await;
-            });
+            // Avoid panicking if dropped from inside another tokio runtime;
+            // the portal also closes sessions when the D-Bus connection drops.
+            if tokio::runtime::Handle::try_current().is_err() {
+                self.runtime.block_on(async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(300), async move {
+                        close_session(&conn, &path).await;
+                    })
+                    .await;
+                });
+            }
         }
     }
 }
@@ -1379,6 +1588,114 @@ mod tests {
     }
 
     #[test]
+    fn restore_token_path_resolution_is_pure() {
+        assert_eq!(
+            restore_token_path_from(Some("/tmp/cache"), Some("/home/user")),
+            Some(PathBuf::from("/tmp/cache/sky/portal-restore-token"))
+        );
+        assert_eq!(
+            restore_token_path_from(Some("  "), Some("/home/user")),
+            Some(PathBuf::from("/home/user/.cache/sky/portal-restore-token"))
+        );
+        assert_eq!(
+            restore_token_path_from(None, Some("/home/user")),
+            Some(PathBuf::from("/home/user/.cache/sky/portal-restore-token"))
+        );
+        assert_eq!(restore_token_path_from(None, None), None);
+        assert_eq!(restore_token_path_from(Some(""), Some("")), None);
+    }
+
+    #[test]
+    fn restore_token_validation_is_pure() {
+        assert_eq!(
+            validate_restore_token("  token-123_ABC  "),
+            Some("token-123_ABC".into())
+        );
+        assert_eq!(validate_restore_token(""), None);
+        assert_eq!(validate_restore_token("   "), None);
+        assert_eq!(validate_restore_token("bad\ntoken"), None);
+        assert_eq!(validate_restore_token("bad token"), None);
+        assert_eq!(validate_restore_token("bad\0token"), None);
+        let too_long = "a".repeat(MAX_RESTORE_TOKEN_LEN + 1);
+        assert_eq!(validate_restore_token(&too_long), None);
+        let max_len = "a".repeat(MAX_RESTORE_TOKEN_LEN);
+        assert_eq!(
+            validate_restore_token(&max_len).map(|s| s.len()),
+            Some(MAX_RESTORE_TOKEN_LEN)
+        );
+    }
+
+    #[test]
+    fn restore_token_roundtrip_is_atomic_and_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("cache")
+            .join("sky")
+            .join(RESTORE_TOKEN_FILE);
+        save_restore_token_to(&path, "first-token").unwrap();
+        assert_eq!(
+            load_restore_token_from(&path).as_deref(),
+            Some("first-token")
+        );
+        let file_meta = fs::symlink_metadata(&path).unwrap();
+        assert!(file_meta.file_type().is_file());
+        assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta = fs::symlink_metadata(path.parent().unwrap()).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        // Overwrite atomically and ensure no temp files remain.
+        save_restore_token_to(&path, "second-token").unwrap();
+        assert_eq!(
+            load_restore_token_from(&path).as_deref(),
+            Some("second-token")
+        );
+        let entries: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec![RESTORE_TOKEN_FILE.to_string()]);
+        // Oversized files are rejected.
+        fs::write(&path, "x".repeat(MAX_RESTORE_TOKEN_LEN + 10)).unwrap();
+        assert_eq!(load_restore_token_from(&path), None);
+        // Invalid token write returns an error and leaves no temp file.
+        assert!(save_restore_token_to(&path, "bad\ntoken").is_err());
+    }
+
+    #[test]
+    fn restore_token_handles_symlinks_safely() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "do-not-touch").unwrap();
+        let path = dir.path().join("sky").join(RESTORE_TOKEN_FILE);
+        ensure_private_dir(path.parent().unwrap()).unwrap();
+        symlink(&victim, &path).unwrap();
+        // Reading a symlink is rejected and does not expose victim content.
+        assert_eq!(load_restore_token_from(&path), None);
+        // Saving atomically replaces the symlink itself, not the victim.
+        save_restore_token_to(&path, "safe-token").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "do-not-touch");
+        assert_eq!(
+            load_restore_token_from(&path).as_deref(),
+            Some("safe-token")
+        );
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_file() && !meta.file_type().is_symlink());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+
+        // A symlinked cache directory is rejected for both save and load.
+        let dir2 = tempfile::tempdir().unwrap();
+        let target_dir = dir2.path().join("real-target");
+        fs::create_dir(&target_dir).unwrap();
+        symlink(&target_dir, dir2.path().join("sky")).unwrap();
+        let bad_path = dir2.path().join("sky").join(RESTORE_TOKEN_FILE);
+        assert!(save_restore_token_to(&bad_path, "nope").is_err());
+        assert!(!target_dir.join(RESTORE_TOKEN_FILE).exists());
+        assert_eq!(load_restore_token_from(&bad_path), None);
+    }
+
+    #[test]
     #[ignore = "live portal CreateSession handshake (no consent dialog); set SKY_LIVE=1"]
     fn live_portal_create_session_handshake_without_consent() {
         if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
@@ -1422,5 +1739,95 @@ mod tests {
             assert!(ObjectPath::try_from(session_path.as_str()).is_ok());
             close_session(&conn, &session_path).await;
         });
+    }
+
+    #[test]
+    #[ignore = "live portal Screenshot attempt (bounded timeout; may show consent); set SKY_LIVE=1"]
+    fn live_portal_screenshot_attempt() {
+        if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
+            return;
+        }
+        let driver = match CosmicPortalDriver::detect() {
+            Ok(driver) => driver,
+            Err(err) => {
+                eprintln!("portal screenshot skipped: backend unavailable: {err}");
+                return;
+            }
+        };
+        assert_eq!(driver.name(), "linux-portal");
+        let started = std::time::Instant::now();
+        match driver.capture_screen() {
+            Ok(frame) => {
+                // Verify dimensions/format metadata only; never print pixels.
+                assert!(frame.width > 0 && frame.height > 0);
+                assert!(matches!(frame.format, ImageFormat::Png | ImageFormat::Jpeg));
+                assert_eq!(detect_image_format(&frame.bytes), Some(frame.format));
+                assert!(!frame.bytes.is_empty());
+                assert!(frame.bytes.len() as u64 <= MAX_SCREENSHOT_BYTES);
+                assert_eq!(frame.hash_hex().len(), 64);
+                eprintln!(
+                    "portal screenshot ok: {}x{} {:?} bytes={} elapsed_ms={}",
+                    frame.width,
+                    frame.height,
+                    frame.format,
+                    frame.bytes.len(),
+                    started.elapsed().as_millis()
+                );
+            }
+            Err(SkyError::Permission(msg)) => {
+                eprintln!(
+                    "portal screenshot blocked on consent/timeout: {msg}; elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+            }
+            Err(SkyError::Unavailable(msg)) => {
+                eprintln!(
+                    "portal screenshot unavailable: {msg}; elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+            }
+            Err(err) => panic!("portal screenshot unexpected error: {err}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "portal screenshot attempt exceeded bound: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[ignore = "live portal RemoteDesktop consent/input smoke; requires SKY_LIVE=1 and SKY_PORTAL_LIVE_CONSENT=1"]
+    fn live_portal_remote_desktop_pointer_smoke() {
+        if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
+            return;
+        }
+        if std::env::var("SKY_PORTAL_LIVE_CONSENT").ok().as_deref() != Some("1") {
+            eprintln!(
+                "portal RemoteDesktop pointer smoke skipped: set SKY_PORTAL_LIVE_CONSENT=1 to opt in to the interactive consent dialog"
+            );
+            return;
+        }
+        let driver = match CosmicPortalDriver::detect() {
+            Ok(driver) => driver,
+            Err(err) => {
+                eprintln!("portal RemoteDesktop smoke skipped: backend unavailable: {err}");
+                return;
+            }
+        };
+        let before = driver.pointer_position().ok();
+        // Safe relative move only: no click/type/scroll/press into user windows.
+        match driver.move_pointer(500.0, 500.0) {
+            Ok(()) => {
+                let after = driver.pointer_position().ok();
+                if let Some(before) = before {
+                    let _ = driver.move_pointer(before.0, before.1);
+                }
+                eprintln!("portal RemoteDesktop pointer move ok; pointer_after={after:?}");
+            }
+            Err(SkyError::Permission(msg)) => {
+                eprintln!("portal RemoteDesktop blocked on consent: {msg}");
+            }
+            Err(err) => eprintln!("portal RemoteDesktop pointer move failed: {err}"),
+        }
     }
 }

@@ -93,8 +93,11 @@ to real bar hide/restore/focus behavior (`OQ-AGENT-1`, `A-TAKEOVER`).
 ## R-AGENT-7 Production integration rule
 
 `sky-app` must construct its production turn path with one `sky_agent::Agent` configured
-with adapters (`ChatModelAdapter`/`LocalChatModel`, `PlatformDriver`, `Approver` from the
-review UI/state, `OverlaySink`, `TurnHost`) and dispatch UI/voice/IPC turns through it.
-`sky-app` must not send raw prompts via its own HTTP client, must not use a second
-turn/guard loop, and must not advertise model/mic controls that are stubs. Current
-in-progress app adapters and gaps are tracked in `STATE.md` and `ROADMAP.md` S1/S2/S3/S6.
+with adapters (`ChatModelAdapter`/`LocalChatModel` resolving the dynamically loaded model
+endpoint, `PlatformDriver`, `Approver` from review UI/state, `OverlaySink`, `TurnHost`) on
+its dedicated worker and dispatch UI/voice/IPC turns through it. `sky-app` must not send
+raw prompts via its own HTTP client, must not use a second turn/guard loop, and must not
+advertise model/mic controls that are stubs. Model operations (download/load/stop) and
+speech (mic/ASR/TTS/barge-in) are wired through the same production path; TurnHost
+bar-overlap/focus wiring remains S5, and live end-to-end smoke is tracked in `STATE.md`/
+`docs/open-questions.md`.

@@ -5400,10 +5400,12 @@ dependencies = [
  "gpui_platform",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sky-agent",
  "sky-core",
  "sky-model",
  "sky-platform",
+ "sky-speech",
  "tempfile",
 ]
 

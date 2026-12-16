@@ -6,9 +6,10 @@
 //!   pointing   Opensky 7-control fixture against a local llama-server
 //!   label      overlay label submit→update timing (fast path, zero model)
 //!   voice      synthetic speech clips through endpointer/ASR + fast path
-//!   tasks      scripted multi-step fixture tasks through the real agent loop
+//!   tasks      deterministic scripted tasks; `--live` runs the GTK fixture + X11/model
 
 mod commands;
+mod fixture;
 mod injection;
 mod meta;
 mod pointing;
@@ -82,10 +83,36 @@ enum Cmd {
         #[arg(long, default_value = "eval/speech_manifest.jsonl")]
         manifest: String,
     },
-    /// Run scripted multi-step fixture tasks through the real agent loop.
+    /// Run multi-step fixture tasks through the real agent loop.
     Tasks {
-        #[arg(long, default_value = "eval/tasks/cases.jsonl")]
-        file: String,
+        /// Task cases file (defaults to cases.jsonl, or live_cases.jsonl with --live).
+        #[arg(long)]
+        file: Option<String>,
+        /// Explicitly enable the live GTK fixture-app + local model run.
+        #[arg(long)]
+        live: bool,
+        /// Loopback local model endpoint; fallback env SKY_TASK_SERVER_URL / SKY_EVAL_SERVER_URL.
+        #[arg(long)]
+        server_url: Option<String>,
+        #[arg(long, default_value = "sky-local")]
+        model: String,
+        #[arg(long)]
+        model_file: Option<String>,
+        #[arg(long)]
+        quant: Option<String>,
+        /// Comma-separated serving flags metadata override.
+        #[arg(long)]
+        flags: Option<String>,
+        #[arg(long)]
+        engine_version: Option<String>,
+        #[arg(long, default_value = "python3")]
+        python: String,
+        #[arg(long, default_value = "eval/fixture_app/fixture_app.py")]
+        fixture_script: String,
+        #[arg(long, default_value_t = 120)]
+        model_timeout_secs: u64,
+        #[arg(long, default_value_t = 10)]
+        fixture_timeout_secs: u64,
     },
 }
 
@@ -129,7 +156,60 @@ fn main() {
         }
         Cmd::Label { iterations } => run_label(&root, iterations),
         Cmd::Voice { manifest } => voice::run_voice(&root, &manifest),
-        Cmd::Tasks { file } => tasks::run_tasks(&root, &file),
+        Cmd::Tasks {
+            file,
+            live,
+            server_url,
+            model,
+            model_file,
+            quant,
+            flags,
+            engine_version,
+            python,
+            fixture_script,
+            model_timeout_secs,
+            fixture_timeout_secs,
+        } => {
+            if !live {
+                let file = file.unwrap_or_else(|| "eval/tasks/cases.jsonl".into());
+                tasks::run_tasks(&root, &file)
+            } else {
+                let server_url = server_url
+                    .or_else(|| std::env::var("SKY_TASK_SERVER_URL").ok())
+                    .or_else(|| std::env::var("SKY_EVAL_SERVER_URL").ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let Some(server_url) = server_url else {
+                    eprintln!(
+                        "--live requires --server-url or SKY_TASK_SERVER_URL/SKY_EVAL_SERVER_URL (loopback local model endpoint)"
+                    );
+                    std::process::exit(1);
+                };
+                let flags = flags.map(|raw| {
+                    raw.split(',')
+                        .map(|part| part.trim().to_string())
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                });
+                let file = file.unwrap_or_else(|| "eval/tasks/live_cases.jsonl".into());
+                tasks::run_tasks_live(
+                    &root,
+                    &file,
+                    &tasks::LiveTaskOptions {
+                        server_url,
+                        model,
+                        model_file,
+                        quant,
+                        flags,
+                        engine_version,
+                        python,
+                        fixture_script,
+                        model_timeout_secs,
+                        fixture_timeout_secs,
+                    },
+                )
+            }
+        }
     };
     std::process::exit(code);
 }

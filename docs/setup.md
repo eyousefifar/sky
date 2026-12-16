@@ -42,7 +42,14 @@ scripts/check-docs.sh          # fast docs/manifest validation
 scripts/verify.sh              # fmt + clippy + tests + deterministic evals
 cargo run -p sky-platform --example sky-probe   # capability JSON
 cargo run -p sky-app --bin sky   # GPUI app (graphical session required)
+cargo run -p sky-app --bin sky -- --download lfm3_vl_2b  # verify/download model into cache
 ```
+
+`sky-app` settings Load/Stop call `sky-model` `ModelService`/`LlamaServer`
+(`SKY_LLAMA_SERVER`, `SKY_MODEL_DIR`); the production `Agent` adapter resolves the loaded
+loopback endpoint dynamically (falling back to `SKY_MODEL_PORT` only when set). Current
+`SKY_SPEECH_*` factory config is all-or-nothing across ASR + EN/FA TTS groups; a missing
+TTS variable prevents mic start with an explicit error naming the variable.
 
 ## Model cache layout & checksum
 
@@ -53,19 +60,33 @@ ${SKY_MODEL_DIR:-~/.cache/sky/models}/<model_id>/<file-name>
 ```
 
 Example Linux default (`linux_fast`): `lfm3_vl_2b/LFM3-VL-2B-Q4_K_M.gguf` +
-`lfm3_vl_2b/mmproj-LFM3-VL-2B-Q8_0.gguf`. Verify any downloaded file with `sha256sum`
-against `models.toml` before loading. Do not commit weights. App download/load wiring is a
-roadmap slice (S2); until then download manually from the pinned `hf_repo` and verify hash.
-Start llama-server with `sky-model::server_args` flags (loopback only, `--host 127.0.0.1`,
-model + mmproj if vision, port).
+`lfm3_vl_2b/mmproj-LFM3-VL-2B-Q8_0.gguf`. `sky --download <model_id>` verifies/downloads
+exact `size_bytes`+sha256 from `models.toml` into this layout; files can also be placed
+manually and checked with `sha256sum`. Do not commit weights. Start llama-server with
+`sky-model::server_args` flags (loopback only, `--host 127.0.0.1`, model + mmproj if
+vision, port); settings Load/Stop manage it through `ModelService`.
 
 ## Speech engines (machine-specific)
 
-Default plan: Whisper large-v3-turbo CLI/HTTP ASR behind `AsrEngine`; Kokoro-82M HTTP/ONNX
-EN TTS behind `TtsEngine`; Cilla Lite Persian TTS behind supervised JSON-lines sidecar
-(Python sidecar allowed only for this machine-specific gated model; license CC-BY-NC).
-Adapters are tested with fakes; real engine paths/binaries are environment config and
-live-gated. See `docs/open-questions.md` for the bake-off/selection gates.
+Default plan: Whisper large-v3-turbo ASR behind `AsrEngine` (`WhisperCliAsr`, `HttpAsr`,
+or `JsonLinesAsr` for the local faster-whisper Python sidecar); Kokoro-82M HTTP/ONNX EN TTS
+behind `TtsEngine`; Cilla Lite Persian TTS behind supervised JSON-lines sidecar (Python
+allowed only as machine-specific gated sidecar; CC-BY-NC). `SKY_SPEECH_*` env config is in
+`docs/contracts/speech.md` R-SPEECH-7. Live-discovered local assets (2026-12-16, not
+required hardcoded defaults):
+- Kokoros EN HTTP: binary `~/Apps/hinata-voice/Kokoros/target/release/koko`, model
+  `.../checkpoints/kokoro-v1.0.onnx`, data `.../data/voices-v1.0.bin`, `source
+  ~/Apps/hinata-voice/koko-env.sh`, `openai --ip 127.0.0.1 --port 3010`.
+- Cilla FA JSONL: program `/home/sixpath/Codes/hinata/app/sidecars/tts-cilla/.venv/bin/python`,
+  args `speak_cilla.py --serve --model-dir /home/sixpath/Codes/hinata/app/sidecars/tts-cilla/model --voice prompts/voice1.wav`,
+  cwd `.../tts-cilla`, `SKY_SPEECH_TTS_FA_OUT_DIR=/tmp/sky-cilla-out`, timeout ~180000 ms.
+- faster-whisper JSONL ASR: program
+  `/home/sixpath/Codes/hinata/app/sidecars/stt-whisper/.venv/bin/python`, args
+  `transcribe_whisper.py --serve --model large-v3-turbo`, cwd `.../stt-whisper`.
+- Parakeet EN HTTP candidate: `~/Apps/hinata-voice/parakeet.cpp/build/examples/server/parakeet-server --model ~/Apps/hinata-voice/tdt-0.6b-v2-q8_0.gguf --host 127.0.0.1 --port 8097`.
+
+Adapters are tested with fakes; real engine paths/binaries are env config and live-gated.
+See `docs/open-questions.md` for bake-off/selection gates.
 
 ## Permissions
 

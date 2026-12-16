@@ -6,9 +6,11 @@
 //! while the turn/epoch is current.
 
 use crate::i18n;
+use crate::services::models::ModelServerStatus;
+use crate::services::speech::SpeechService;
 use crate::services::{
     agent_settings, spawn_worker, AppEvent, EventQueue, ModelBackend, ModelInfo, ModelUiStatus,
-    TurnEngine,
+    SpeechScope, TurnEngine,
 };
 use crate::state::overlay::OverlayPaintMetrics;
 use crate::state::settings_state::{
@@ -54,6 +56,9 @@ pub struct AppStore {
     pub engine: TurnEngine,
     pub model_info: ModelInfo,
     pub model_backend: Arc<dyn ModelBackend>,
+    pub speech: SpeechService,
+    pub mic_active: bool,
+    pub speech_error: Option<String>,
     pub queue: EventQueue,
     pub model_status: BTreeMap<String, ModelUiStatus>,
     pub permissions: sky_platform::Permissions,
@@ -79,6 +84,7 @@ impl AppStore {
         engine: TurnEngine,
         model_info: ModelInfo,
         model_backend: Arc<dyn ModelBackend>,
+        speech: SpeechService,
         queue: EventQueue,
     ) -> Self {
         let permissions = driver.permissions();
@@ -106,6 +112,9 @@ impl AppStore {
             engine,
             model_info,
             model_backend,
+            speech,
+            mic_active: false,
+            speech_error: None,
             queue,
             model_status,
             permissions,
@@ -177,12 +186,39 @@ impl AppStore {
     }
 
     pub fn mic_available(&self) -> bool {
-        // Speech wiring lands in S3; never advertise a working mic before then.
-        false
+        // Speech is wired through SpeechService; missing engine config is
+        // reported explicitly on invoke instead of advertising a fake mic.
+        true
     }
 
     pub fn model_operations_available(&self) -> bool {
         self.model_backend.operations_available()
+    }
+
+    pub fn model_server_status_label(&self) -> String {
+        self.model_backend.server_status().label()
+    }
+
+    fn sync_model_runtime(&mut self) {
+        match self.model_backend.endpoint() {
+            Some(endpoint) => {
+                self.backend_online = true;
+                self.model_info = ModelInfo {
+                    configured: true,
+                    label: format!(
+                        "Local · {} (port {})",
+                        self.settings.model_profile, endpoint.port
+                    ),
+                };
+            }
+            None => {
+                self.backend_online = false;
+                self.model_info = ModelInfo {
+                    configured: false,
+                    label: format!("Local · {}", self.settings.model_profile),
+                };
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -195,6 +231,9 @@ impl AppStore {
             return false;
         }
         let now = Instant::now();
+        self.speech.stop_all();
+        self.mic_active = false;
+        self.speech_error = None;
         let epoch = self.session.bump();
         self.active_turn = self.active_turn.wrapping_add(1);
         let turn_id = self.active_turn;
@@ -237,6 +276,8 @@ impl AppStore {
     /// clear marks and reset the agent parser. Bumps the session epoch.
     fn stop_inner(&mut self, now: Instant, source: &str) -> bool {
         self.session.bump();
+        self.speech.stop_all();
+        self.mic_active = false;
         self.review.cancel();
         self.engine.cancel_approval();
         self.overlay.clear();
@@ -262,6 +303,8 @@ impl AppStore {
 
     /// Esc key. Returns what the view should do (hide window etc.).
     pub fn handle_escape(&mut self, now: Instant, cx: &mut gpui::Context<Self>) -> EscAction {
+        self.speech.stop_all();
+        self.mic_active = false;
         let has_review = self.review.is_pending();
         if has_review {
             self.review.cancel();
@@ -305,19 +348,57 @@ impl AppStore {
     // Mic / PTT (honest disabled state until sky-speech lands in S3)
     // ------------------------------------------------------------------
 
-    pub fn toggle_mic(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.bar.phase == BarPhase::Listening {
-            self.stop_internal(Instant::now(), cx);
-            return;
+    fn toggle_mic_internal(&mut self) -> bool {
+        if self.mic_active || self.bar.phase == BarPhase::Listening {
+            self.stop_inner(Instant::now(), "mic");
+            return true;
         }
-        // Speech engines are implemented in sky-speech; until the adapter is
-        // wired we refuse to fake a listening session.
-        self.bar.error(
-            i18n::voice_unavailable(self.settings.language),
-            i18n::status_error(self.settings.language),
+        let now = Instant::now();
+        self.speech.stop_all();
+        self.speech_error = None;
+        let epoch = self.session.bump();
+        self.active_turn = self.active_turn.wrapping_add(1);
+        self.review.cancel();
+        self.engine.cancel_approval();
+        self.engine.reset();
+        self.mic_active = true;
+        self.bar
+            .begin_thinking(i18n::status_starting_mic(self.settings.language));
+        let language = match self.parser_language() {
+            Language::En => Some("en".to_string()),
+            Language::Fa => Some("fa".to_string()),
+            Language::Auto => None,
+        };
+        crate::services::log::log_event(
+            "mic",
+            serde_json::json!({"available": true, "action": "start", "epoch": epoch}),
         );
-        crate::services::log::log_event("mic", serde_json::json!({"available": false}));
-        cx.notify();
+        if let Err(error) = self
+            .speech
+            .start_listening(epoch, self.session.clone(), language)
+        {
+            self.mic_active = false;
+            self.speech_error = Some(error.clone());
+            self.bar.error(
+                format!(
+                    "{}: {error}",
+                    i18n::voice_unavailable(self.settings.language)
+                ),
+                i18n::status_error(self.settings.language),
+            );
+            crate::services::log::log_event(
+                "speech_error",
+                serde_json::json!({"scope": "mic", "stage": "spawn"}),
+            );
+        }
+        let _ = now;
+        true
+    }
+
+    pub fn toggle_mic(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.toggle_mic_internal() {
+            cx.notify();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -537,7 +618,7 @@ impl AppStore {
                             );
                             return false;
                         }
-                        self.apply_turn_outcome(outcome, elapsed_us)
+                        self.apply_turn_outcome(outcome, elapsed_us, epoch)
                     }
                     Err(err) => {
                         if !self.session.is_current(epoch) {
@@ -564,6 +645,27 @@ impl AppStore {
                     }
                 }
             }
+            AppEvent::ModelProgress {
+                model_id,
+                done,
+                total,
+            } => {
+                let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+                let msg = if total > 0 {
+                    format!(
+                        "Downloading {model_id}: {pct}% ({:.1}/{:.1} MiB)",
+                        done as f64 / (1024.0 * 1024.0),
+                        total as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!(
+                        "Downloading {model_id}: {:.1} MiB",
+                        done as f64 / (1024.0 * 1024.0)
+                    )
+                };
+                self.model_operation = Some((msg, true));
+                true
+            }
             AppEvent::ModelOperation {
                 message,
                 ok,
@@ -572,19 +674,108 @@ impl AppStore {
                 self.model_operation = Some((message.clone(), ok));
                 if refresh_status {
                     self.refresh_model_status();
+                    self.sync_model_runtime();
                 }
                 crate::services::log::log_event("model_operation", serde_json::json!({"ok": ok}));
                 true
             }
+            AppEvent::SpeechStarted { epoch } => {
+                if !self.session.is_current(epoch) || !self.mic_active {
+                    crate::services::log::log_event(
+                        "stale_result_dropped",
+                        serde_json::json!({"speech": "started", "epoch": epoch}),
+                    );
+                    return false;
+                }
+                self.bar
+                    .begin_listening(i18n::status_listening(self.settings.language));
+                crate::services::log::log_event(
+                    "speech_started",
+                    serde_json::json!({"epoch": epoch}),
+                );
+                true
+            }
+            AppEvent::SpeechError {
+                epoch,
+                scope,
+                message,
+            } => {
+                if !self.session.is_current(epoch) {
+                    crate::services::log::log_event(
+                        "stale_result_dropped",
+                        serde_json::json!({"speech": "error", "epoch": epoch}),
+                    );
+                    return false;
+                }
+                self.speech_error = Some(message.clone());
+                match scope {
+                    SpeechScope::Mic => {
+                        self.mic_active = false;
+                        self.speech.cancel_listening();
+                        let msg = format!(
+                            "{}: {message}",
+                            i18n::voice_unavailable(self.settings.language)
+                        );
+                        self.bar
+                            .error(msg, i18n::status_error(self.settings.language));
+                        crate::services::log::log_event(
+                            "speech_error",
+                            serde_json::json!({"scope": "mic", "epoch": epoch}),
+                        );
+                    }
+                    SpeechScope::Tts => {
+                        if self.bar.phase == BarPhase::Answer {
+                            self.bar.status = format!(
+                                "{} · TTS unavailable",
+                                i18n::status_done(self.settings.language)
+                            );
+                        }
+                        crate::services::log::log_event(
+                            "speech_error",
+                            serde_json::json!({"scope": "tts", "epoch": epoch}),
+                        );
+                    }
+                }
+                true
+            }
+            AppEvent::ShutdownComplete { ok, .. } => {
+                crate::services::log::log_event("shutdown_complete", serde_json::json!({"ok": ok}));
+                false
+            }
+            AppEvent::VoiceTranscript {
+                epoch,
+                text,
+                used_early,
+            } => {
+                if !self.session.is_current(epoch) || !self.mic_active {
+                    crate::services::log::log_event(
+                        "stale_result_dropped",
+                        serde_json::json!({"speech": "transcript", "epoch": epoch}),
+                    );
+                    return false;
+                }
+                self.mic_active = false;
+                self.speech.cancel_listening();
+                crate::services::log::log_event(
+                    "voice_transcript",
+                    serde_json::json!({
+                        "epoch": epoch,
+                        "chars": text.chars().count(),
+                        "used_early": used_early,
+                    }),
+                );
+                self.submit_inner(&text)
+            }
         }
     }
 
-    fn apply_turn_outcome(&mut self, outcome: TurnOutcome, elapsed_us: u64) -> bool {
+    fn apply_turn_outcome(&mut self, outcome: TurnOutcome, elapsed_us: u64, epoch: u64) -> bool {
         let lang = self.settings.language;
         self.last_action_latency_us = Some(elapsed_us);
         self.completed_turns = self.completed_turns.saturating_add(1);
         self.last_turn_kind = Some(outcome.kind);
         let kind = format!("{:?}", outcome.kind).to_lowercase();
+        let route = outcome.route.clone();
         let log_fields = serde_json::json!({
             "ok": outcome.kind == OutcomeKind::Done,
             "kind": kind,
@@ -602,7 +793,17 @@ impl AppStore {
                         self.bar.set_idle(i18n::status_done(lang));
                     }
                 } else {
-                    self.bar.answer(outcome.answer, i18n::status_done(lang));
+                    let answer = outcome.answer;
+                    self.bar.answer(answer.clone(), i18n::status_done(lang));
+                    if self.settings.tts_enabled && route != "fast" {
+                        self.speech.speak(&answer, epoch, self.session.clone());
+                        crate::services::log::log_event(
+                            "speech_enqueue",
+                            serde_json::json!({"route": route}),
+                        );
+                    } else if !self.settings.tts_enabled {
+                        self.speech.stop_speech();
+                    }
                 }
                 true
             }
@@ -652,6 +853,22 @@ impl AppStore {
     pub fn tick(&mut self, now: Instant, cx: &mut gpui::Context<Self>) -> bool {
         let mut changed = false;
         if self.overlay.expire(now) {
+            changed = true;
+        }
+        let tts_errors = self.speech.take_errors();
+        if !tts_errors.is_empty() {
+            let message = tts_errors.join("; ");
+            self.speech_error = Some(message);
+            crate::services::log::log_event(
+                "speech_error",
+                serde_json::json!({"scope": "tts", "stage": "runtime"}),
+            );
+            if self.bar.phase == BarPhase::Answer {
+                self.bar.status = format!(
+                    "{} · TTS unavailable",
+                    i18n::status_done(self.settings.language)
+                );
+            }
             changed = true;
         }
         let now_ms = now_ms();
@@ -773,10 +990,52 @@ impl AppStore {
         if changed {
             self.save_settings();
             if self.settings_focus == 0 {
-                self.model_operation = None;
+                self.on_profile_changed();
             }
         }
         cx.notify();
+    }
+
+    fn on_profile_changed(&mut self) {
+        self.session.bump();
+        self.speech.stop_all();
+        self.mic_active = false;
+        self.review.cancel();
+        self.engine.cancel_approval();
+        self.engine.reset();
+        let profile = self.settings.model_profile.clone();
+        self.model_backend.select_profile(&profile, &self.models);
+        let next_model = self
+            .models
+            .profiles
+            .get(&profile)
+            .and_then(|p| self.models.profile_model_ids(p).into_iter().next());
+        let loaded_mismatch = match self.model_backend.server_status() {
+            ModelServerStatus::Ready { model_id, .. } => {
+                next_model.as_deref() != Some(model_id.as_str())
+            }
+            _ => false,
+        };
+        if loaded_mismatch {
+            self.model_operation = Some(("Stopping model for profile switch…".into(), true));
+            let queue = self.queue.clone();
+            let backend = self.model_backend.clone();
+            spawn_worker(queue, move || match backend.stop() {
+                Ok(msg) => AppEvent::ModelOperation {
+                    message: format!("{msg} · profile switched to {profile}"),
+                    ok: true,
+                    refresh_status: true,
+                },
+                Err(e) => AppEvent::ModelOperation {
+                    message: e,
+                    ok: false,
+                    refresh_status: true,
+                },
+            });
+        } else {
+            self.model_operation = None;
+        }
+        self.sync_model_runtime();
     }
 
     pub fn settings_activate(&mut self, cx: &mut gpui::Context<Self>) {
@@ -829,6 +1088,9 @@ impl AppStore {
 
     pub fn settings_toggle_tts(&mut self, cx: &mut gpui::Context<Self>) {
         self.settings.tts_enabled = !self.settings.tts_enabled;
+        if !self.settings.tts_enabled {
+            self.speech.stop_speech();
+        }
         self.save_settings();
         cx.notify();
     }
@@ -839,31 +1101,15 @@ impl AppStore {
         cx.notify();
     }
 
-    fn model_operations_unavailable(&mut self, action: &str, profile: &str) -> bool {
-        let msg = match action {
-            "download" => {
-                format!("Model download is not available in this build yet ({profile})")
-            }
-            "load" => {
-                format!("Starting a local model is not available in this build yet ({profile})")
-            }
-            "stop" => "Stopping a model server is not available in this build yet".to_string(),
-            _ => format!("Model actions are not available in this build yet ({profile})"),
-        };
-        self.model_operation = Some((msg, false));
-        crate::services::log::log_event(
-            "model_operation_unavailable",
-            serde_json::json!({"action": action, "profile": profile}),
-        );
-        true
-    }
-
     /// Primary model button: download when files are missing, load when ready.
-    /// Until S2 wires the model service, report an explicit unavailable state.
     pub fn settings_model_primary_internal(&mut self) -> bool {
         let profile_id = self.settings.model_profile.clone();
         if !self.model_backend.operations_available() {
-            return self.model_operations_unavailable("primary", &profile_id);
+            self.model_operation = Some((
+                format!("Model actions are not available for this backend ({profile_id})"),
+                false,
+            ));
+            return true;
         }
         let Some(summary) = profile_summary(&self.models, &profile_id) else {
             self.model_operation = Some(("Unknown profile".into(), false));
@@ -890,10 +1136,15 @@ impl AppStore {
     pub fn settings_download_selected_internal(&mut self) -> bool {
         let profile_id = self.settings.model_profile.clone();
         if !self.model_backend.operations_available() {
-            return self.model_operations_unavailable("download", &profile_id);
+            self.model_operation = Some((
+                format!("Model download is not available for this backend ({profile_id})"),
+                false,
+            ));
+            return true;
         }
         let Some(summary) = profile_summary(&self.models, &profile_id) else {
-            return false;
+            self.model_operation = Some(("Unknown profile".into(), false));
+            return true;
         };
         let pending: Vec<String> = summary
             .model_ids
@@ -916,24 +1167,33 @@ impl AppStore {
             self.model_status
                 .insert(id.clone(), ModelUiStatus::Downloading);
         }
-        self.model_operation = Some(("Download in progress…".into(), true));
+        self.model_operation = Some(("Starting download…".into(), true));
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
         let models = self.models.clone();
-        spawn_worker(queue, move || {
+        spawn_worker(queue.clone(), move || {
             let mut errors = Vec::new();
+            let mut successes = Vec::new();
             for id in &pending {
-                if let Some(spec) = models.models.get(id) {
-                    if let Err(e) = backend.download(id, spec) {
-                        errors.push(e);
+                let mut last_percent: Option<u64> = None;
+                let mut progress = |done: u64, total: u64| {
+                    let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+                    if last_percent != Some(pct) {
+                        last_percent = Some(pct);
+                        queue.push(AppEvent::ModelProgress {
+                            model_id: id.clone(),
+                            done,
+                            total,
+                        });
                     }
+                };
+                match backend.download(id, &models, Some(&mut progress)) {
+                    Ok(message) => successes.push(message),
+                    Err(e) => errors.push(e),
                 }
             }
             let (message, ok) = if errors.is_empty() {
-                (
-                    format!("Download complete for {}", pending.join(", ")),
-                    true,
-                )
+                (successes.join(" · "), true)
             } else {
                 (errors.join(" · "), false)
             };
@@ -957,23 +1217,30 @@ impl AppStore {
 
     pub fn settings_load_profile_internal(&mut self, profile_id: String) -> bool {
         if !self.model_backend.operations_available() {
-            return self.model_operations_unavailable("load", &profile_id);
+            self.model_operation = Some((
+                format!("Starting a local model is not available for this backend ({profile_id})"),
+                false,
+            ));
+            return true;
         }
         self.model_operation = Some(("Starting local model…".into(), true));
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
+        let models = self.models.clone();
         let profile = profile_id.clone();
-        spawn_worker(queue, move || match backend.load_profile(&profile) {
-            Ok(msg) => AppEvent::ModelOperation {
-                message: msg,
-                ok: true,
-                refresh_status: false,
-            },
-            Err(e) => AppEvent::ModelOperation {
-                message: e,
-                ok: false,
-                refresh_status: false,
-            },
+        spawn_worker(queue, move || {
+            match backend.load_profile(&profile, &models) {
+                Ok(msg) => AppEvent::ModelOperation {
+                    message: msg,
+                    ok: true,
+                    refresh_status: true,
+                },
+                Err(e) => AppEvent::ModelOperation {
+                    message: e,
+                    ok: false,
+                    refresh_status: true,
+                },
+            }
         });
         true
     }
@@ -985,7 +1252,11 @@ impl AppStore {
 
     pub fn settings_stop_model_internal(&mut self) -> bool {
         if !self.model_backend.operations_available() {
-            return self.model_operations_unavailable("stop", "");
+            self.model_operation = Some((
+                "Stopping a model server is not available for this backend".into(),
+                false,
+            ));
+            return true;
         }
         let queue = self.queue.clone();
         let backend = self.model_backend.clone();
@@ -998,7 +1269,7 @@ impl AppStore {
             Err(e) => AppEvent::ModelOperation {
                 message: e,
                 ok: false,
-                refresh_status: false,
+                refresh_status: true,
             },
         });
         true
@@ -1056,6 +1327,18 @@ impl AppStore {
         self.stop_internal(Instant::now(), cx);
     }
 
+    /// Stop local speech/model work before the app exits. Returns the model
+    /// backend handle so the caller can stop/reap the server on a background
+    /// thread before quitting the process.
+    pub fn shutdown_for_quit(&mut self) -> Arc<dyn ModelBackend> {
+        self.session.bump();
+        self.mic_active = false;
+        self.review.cancel();
+        self.engine.cancel_approval();
+        self.speech.shutdown();
+        self.model_backend.clone()
+    }
+
     pub fn set_window_hidden_state(&mut self, cx: &mut gpui::Context<Self>) {
         self.stop_internal(Instant::now(), cx);
         self.input_draft.clear();
@@ -1072,12 +1355,17 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::speech::{FnCaptureFactory, SpeechEnginesProvider};
     use crate::services::{LocalModelBackend, ModelBackend};
     use sky_agent::ChatModelAdapter;
     use sky_core::Action;
     use sky_core::Settings;
     use sky_model::{ChatModel, ChatRequest, ChatResponse, FakeChatModel, FakeReply};
-    use sky_platform::{FakeDriver, Frame, PlatformDriver, RecordedAction};
+    use sky_platform::{FakeDriver, Frame, RecordedAction};
+    use sky_speech::{
+        AsrEngine, AudioBlock, AudioCapture, FakeAsr, FakePlayback, FakeTts, PcmAudio, SpeechError,
+        TtsEngine,
+    };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1095,14 +1383,16 @@ mod tests {
         dir.join("settings.json")
     }
 
-    fn store_with_chat(chat: Arc<dyn ChatModel>, configured: bool) -> (AppStore, Arc<FakeDriver>) {
+    fn build_store(
+        chat: Arc<dyn ChatModel>,
+        configured: bool,
+        settings: Settings,
+        model_backend: Arc<dyn ModelBackend>,
+        speech: SpeechService,
+        queue: EventQueue,
+    ) -> (AppStore, Arc<FakeDriver>) {
         let driver = Arc::new(FakeDriver::new());
         let adapter: Arc<dyn sky_agent::AgentModel> = Arc::new(ChatModelAdapter::new(chat));
-        let settings = Settings {
-            onboarding_done: true,
-            ..Default::default()
-        };
-        let queue = EventQueue::new();
         let engine = TurnEngine::spawn(
             adapter,
             driver.clone(),
@@ -1115,9 +1405,6 @@ mod tests {
             configured,
             label: "Local · linux_fast (test)".into(),
         };
-        let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
-            std::env::temp_dir().join("sky-app-no-models"),
-        ));
         let store = AppStore::new(
             settings,
             temp_settings_path("store"),
@@ -1126,9 +1413,23 @@ mod tests {
             engine,
             model_info,
             model_backend,
+            speech,
             queue,
         );
         (store, driver)
+    }
+
+    fn store_with_chat(chat: Arc<dyn ChatModel>, configured: bool) -> (AppStore, Arc<FakeDriver>) {
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
+            std::env::temp_dir().join("sky-app-no-models"),
+        ));
+        build_store(chat, configured, settings, model_backend, speech, queue)
     }
 
     fn offline_fake() -> Arc<dyn ChatModel> {
@@ -1401,30 +1702,212 @@ mod tests {
         assert!(store.review.approve_once(1_600).is_err());
     }
 
+    struct FakeModelBackend {
+        downloaded: AtomicBool,
+        endpoint: Mutex<Option<crate::services::models::ModelEndpoint>>,
+        status: Mutex<ModelServerStatus>,
+        selected: Mutex<Vec<String>>,
+        download_calls: Mutex<usize>,
+        stop_calls: Mutex<usize>,
+    }
+
+    impl FakeModelBackend {
+        fn new() -> Self {
+            Self {
+                downloaded: AtomicBool::new(false),
+                endpoint: Mutex::new(None),
+                status: Mutex::new(ModelServerStatus::Unloaded),
+                selected: Mutex::new(Vec::new()),
+                download_calls: Mutex::new(0),
+                stop_calls: Mutex::new(0),
+            }
+        }
+    }
+
+    impl ModelBackend for FakeModelBackend {
+        fn model_status(&self, _model_id: &str, spec: &sky_core::ModelSpec) -> ModelUiStatus {
+            if self.downloaded.load(Ordering::SeqCst) {
+                ModelUiStatus::Ready
+            } else {
+                ModelUiStatus::NotDownloaded {
+                    present: 0,
+                    total: spec.files.len(),
+                }
+            }
+        }
+
+        fn download(
+            &self,
+            model_id: &str,
+            _cfg: &ModelsConfig,
+            progress: Option<&mut dyn FnMut(u64, u64)>,
+        ) -> Result<String, String> {
+            *self.download_calls.lock().unwrap() += 1;
+            if let Some(cb) = progress {
+                cb(512, 1024);
+                cb(1024, 1024);
+            }
+            self.downloaded.store(true, Ordering::SeqCst);
+            Ok(format!("Downloaded {model_id}: verified"))
+        }
+
+        fn load_profile(&self, _profile_id: &str, _cfg: &ModelsConfig) -> Result<String, String> {
+            if !self.downloaded.load(Ordering::SeqCst) {
+                return Err("model files missing".into());
+            }
+            let endpoint = crate::services::models::ModelEndpoint {
+                model_id: "lfm3_vl_2b".into(),
+                url: "http://127.0.0.1:4242/v1".into(),
+                port: 4242,
+            };
+            *self.endpoint.lock().unwrap() = Some(endpoint);
+            *self.status.lock().unwrap() = ModelServerStatus::Ready {
+                model_id: "lfm3_vl_2b".into(),
+                port: 4242,
+                url: "http://127.0.0.1:4242/v1".into(),
+                pid: 999,
+            };
+            Ok("Model 'lfm3_vl_2b' ready at http://127.0.0.1:4242/v1 (pid 999)".into())
+        }
+
+        fn stop(&self) -> Result<String, String> {
+            *self.stop_calls.lock().unwrap() += 1;
+            *self.endpoint.lock().unwrap() = None;
+            *self.status.lock().unwrap() = ModelServerStatus::Unloaded;
+            Ok("Model server stopped".into())
+        }
+
+        fn select_profile(&self, profile_id: &str, _cfg: &ModelsConfig) {
+            self.selected.lock().unwrap().push(profile_id.to_string());
+        }
+
+        fn endpoint(&self) -> Option<crate::services::models::ModelEndpoint> {
+            self.endpoint.lock().unwrap().clone()
+        }
+
+        fn server_status(&self) -> ModelServerStatus {
+            self.status.lock().unwrap().clone()
+        }
+    }
+
     #[test]
-    fn model_download_load_stop_are_honestly_unavailable() {
-        let (mut store, _driver) = store_with_chat(offline_fake(), false);
-        assert!(!store.model_operations_available());
-        assert!(store.settings_download_selected_internal());
-        let (msg, ok) = store.model_operation.clone().unwrap();
-        assert!(!ok);
-        assert!(msg.contains("not available"));
-        assert!(store
-            .model_status
-            .values()
-            .all(|s| *s != ModelUiStatus::Downloading));
-        assert!(store.settings_load_profile_internal("linux_fast".to_string()));
-        let (msg, ok) = store.model_operation.clone().unwrap();
-        assert!(!ok);
-        assert!(msg.contains("not available"));
-        assert!(store.settings_stop_model_internal());
-        let (msg, ok) = store.model_operation.clone().unwrap();
-        assert!(!ok);
-        assert!(msg.contains("not available"));
+    fn model_operations_surface_progress_status_and_update_chip() {
+        let backend = Arc::new(FakeModelBackend::new());
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let (mut store, _driver) = build_store(
+            offline_fake(),
+            false,
+            settings,
+            backend.clone() as Arc<dyn ModelBackend>,
+            speech,
+            queue,
+        );
+        // Progress event is surfaced without claiming completion.
+        assert!(store.handle_event_no_cx(
+            AppEvent::ModelProgress {
+                model_id: "lfm3_vl_2b".into(),
+                done: 420,
+                total: 1000,
+            },
+            Instant::now()
+        ));
+        let (msg, _) = store.model_operation.clone().unwrap();
+        assert!(msg.contains("Downloading lfm3_vl_2b: 42%"), "{msg}");
+
         assert!(store.settings_model_primary_internal());
-        let (msg, ok) = store.model_operation.clone().unwrap();
-        assert!(!ok);
-        assert!(msg.contains("not available"));
+        pump_until(&mut store, |s| {
+            s.model_operation
+                .as_ref()
+                .map(|(m, ok)| *ok && m.contains("Downloaded"))
+                .unwrap_or(false)
+        });
+        assert_eq!(*backend.download_calls.lock().unwrap(), 1);
+        assert!(store.model_status["lfm3_vl_2b"].is_ready());
+
+        // Files are ready now, so primary action loads the profile.
+        assert!(store.settings_model_primary_internal());
+        pump_until(&mut store, |s| {
+            s.model_operation
+                .as_ref()
+                .map(|(m, ok)| *ok && m.contains("ready at"))
+                .unwrap_or(false)
+        });
+        assert!(store.backend_online);
+        assert!(
+            store.backend_chip().contains("4242"),
+            "{}",
+            store.backend_chip()
+        );
+        assert!(store.model_server_status_label().contains("Running"));
+
+        assert!(store.settings_stop_model_internal());
+        pump_until(&mut store, |s| {
+            s.model_operation
+                .as_ref()
+                .map(|(m, ok)| *ok && m.contains("stopped"))
+                .unwrap_or(false)
+        });
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 1);
+        assert!(!store.backend_online);
+        assert!(store.backend_chip().contains("offline"));
+    }
+
+    #[test]
+    fn profile_switch_selects_profile_and_stops_mismatched_loaded_model() {
+        let backend = Arc::new(FakeModelBackend::new());
+        backend.downloaded.store(true, Ordering::SeqCst);
+        backend
+            .load_profile("linux_fast", &ModelsConfig::embedded().unwrap())
+            .unwrap();
+        let settings = Settings {
+            onboarding_done: true,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let speech = SpeechService::production(queue.clone(), crate::services::UiWake::none());
+        let (mut store, _driver) = build_store(
+            offline_fake(),
+            true,
+            settings,
+            backend.clone() as Arc<dyn ModelBackend>,
+            speech,
+            queue,
+        );
+        store.backend_online = true;
+        let epoch_before = store.session.current();
+        // Same model id on another profile: selection updates, no stop needed.
+        store.settings.model_profile = "mac_m4_16gb".into();
+        store.on_profile_changed();
+        assert!(store.session.current() > epoch_before);
+        assert_eq!(
+            backend.selected.lock().unwrap().as_slice(),
+            &["mac_m4_16gb".to_string()]
+        );
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 0);
+        assert!(store.backend_online);
+
+        // Different model id: stop old server and refresh chip/status.
+        store.settings.model_profile = "linux_bilingual".into();
+        store.on_profile_changed();
+        pump_until(&mut store, |s| {
+            s.model_operation
+                .as_ref()
+                .map(|(m, _)| m.contains("profile switched"))
+                .unwrap_or(false)
+        });
+        assert_eq!(*backend.stop_calls.lock().unwrap(), 1);
+        assert_eq!(
+            backend.selected.lock().unwrap().last().map(String::as_str),
+            Some("linux_bilingual")
+        );
+        assert!(!store.backend_online);
+        assert!(store.backend_chip().contains("offline"));
+        assert!(store.model_server_status_label().contains("Not loaded"));
     }
 
     #[test]
@@ -1542,6 +2025,364 @@ mod tests {
                 x: 500.0,
                 y: 400.0
             }
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Speech integration tests (fakes; no real microphone/playback)
+    // ------------------------------------------------------------------
+
+    struct ChannelCaptureState {
+        running: bool,
+        starts: usize,
+        stops: usize,
+        sender: Option<std::sync::mpsc::Sender<AudioBlock>>,
+    }
+
+    #[derive(Clone)]
+    struct SharedChannelCapture {
+        state: Arc<Mutex<ChannelCaptureState>>,
+    }
+
+    impl SharedChannelCapture {
+        fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ChannelCaptureState {
+                    running: false,
+                    starts: 0,
+                    stops: 0,
+                    sender: None,
+                })),
+            }
+        }
+
+        fn starts(&self) -> usize {
+            self.state.lock().unwrap().starts
+        }
+
+        fn stops(&self) -> usize {
+            self.state.lock().unwrap().stops
+        }
+
+        fn push(&self, block: AudioBlock) -> bool {
+            let guard = self.state.lock().unwrap();
+            guard
+                .sender
+                .as_ref()
+                .map(|tx| tx.send(block).is_ok())
+                .unwrap_or(false)
+        }
+
+        fn push_utterance(&self) -> bool {
+            for _ in 0..4 {
+                if !self.push(AudioBlock::loud()) {
+                    return false;
+                }
+            }
+            for _ in 0..13 {
+                if !self.push(AudioBlock::silence()) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    struct ChannelCapture {
+        state: Arc<Mutex<ChannelCaptureState>>,
+    }
+
+    impl AudioCapture for ChannelCapture {
+        fn start(&mut self) -> Result<std::sync::mpsc::Receiver<AudioBlock>, SpeechError> {
+            let mut state = self.state.lock().unwrap();
+            if state.running {
+                return Err(SpeechError::Config("capture already running".into()));
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            state.sender = Some(tx);
+            state.running = true;
+            state.starts += 1;
+            Ok(rx)
+        }
+
+        fn stop(&mut self) {
+            let mut state = self.state.lock().unwrap();
+            state.running = false;
+            state.stops += 1;
+            state.sender = None;
+        }
+
+        fn is_running(&self) -> bool {
+            self.state.lock().unwrap().running
+        }
+    }
+
+    struct StoreSpeechProvider {
+        asr: Arc<FakeAsr>,
+        asr_error: Option<String>,
+        tts: Arc<FakeTts>,
+        tts_error: Option<String>,
+    }
+
+    impl SpeechEnginesProvider for StoreSpeechProvider {
+        fn build_asr(&self) -> Result<Arc<dyn AsrEngine>, String> {
+            if let Some(error) = &self.asr_error {
+                Err(error.clone())
+            } else {
+                Ok(self.asr.clone())
+            }
+        }
+        fn build_tts(&self) -> Result<Arc<dyn TtsEngine>, String> {
+            if let Some(error) = &self.tts_error {
+                Err(error.clone())
+            } else {
+                Ok(self.tts.clone())
+            }
+        }
+    }
+
+    fn store_with_speech(
+        chat: Arc<dyn ChatModel>,
+        asr: Arc<FakeAsr>,
+        asr_error: Option<&str>,
+        tts: Arc<FakeTts>,
+        tts_error: Option<&str>,
+        playback: Arc<FakePlayback>,
+        tts_enabled: bool,
+    ) -> (AppStore, Arc<FakeDriver>, SharedChannelCapture) {
+        let settings = Settings {
+            onboarding_done: true,
+            tts_enabled,
+            ..Default::default()
+        };
+        let queue = EventQueue::new();
+        let capture = SharedChannelCapture::new();
+        let capture_for_factory = capture.clone();
+        let provider = StoreSpeechProvider {
+            asr,
+            asr_error: asr_error.map(str::to_string),
+            tts,
+            tts_error: tts_error.map(str::to_string),
+        };
+        let speech = SpeechService::with_deps(
+            Arc::new(provider),
+            Arc::new(FnCaptureFactory(move || {
+                Box::new(ChannelCapture {
+                    state: capture_for_factory.state.clone(),
+                }) as Box<dyn AudioCapture>
+            })),
+            playback,
+            queue.clone(),
+            crate::services::UiWake::none(),
+        );
+        let backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
+            std::env::temp_dir().join("sky-app-no-models"),
+        ));
+        let (store, driver) = build_store(chat, true, settings, backend, speech, queue);
+        (store, driver, capture)
+    }
+
+    #[test]
+    fn voice_toggle_starts_capture_only_on_invoke_and_transcript_runs_fast_turn() {
+        let fake_chat = fake_chat(vec![]);
+        let asr = Arc::new(FakeAsr::scripted(&["label Hello"]));
+        let (mut store, driver, capture) = store_with_speech(
+            fake_chat.clone(),
+            asr,
+            None,
+            Arc::new(FakeTts::new()),
+            None,
+            Arc::new(FakePlayback::new()),
+            true,
+        );
+        // Idle service holds no capture.
+        assert_eq!(capture.starts(), 0);
+        store.toggle_mic_internal();
+        pump_until(&mut store, |s| s.bar.phase == BarPhase::Listening);
+        assert_eq!(capture.starts(), 1);
+        assert!(store.mic_active);
+        assert!(capture.push_utterance());
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while capture.stops() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(capture.stops() >= 1);
+        assert!(!store.mic_active);
+        assert_eq!(fake_chat.call_count(), 0, "voice fast path uses zero model");
+        assert_eq!(driver.capture_count(), 0, "fast label uses no screenshot");
+        assert_eq!(
+            store.overlay.marks()[0],
+            crate::state::overlay::Mark::Label {
+                text: "Hello".into(),
+                x: 500.0,
+                y: 400.0
+            }
+        );
+    }
+
+    #[test]
+    fn mic_missing_config_is_explicit_and_never_opens_capture() {
+        let (mut store, _driver, capture) = store_with_speech(
+            offline_fake(),
+            Arc::new(FakeAsr::new()),
+            Some("SKY_SPEECH_WHISPER_PROGRAM is required"),
+            Arc::new(FakeTts::new()),
+            None,
+            Arc::new(FakePlayback::new()),
+            true,
+        );
+        store.toggle_mic_internal();
+        pump_until(&mut store, |s| s.bar.phase == BarPhase::Error);
+        assert!(
+            store.bar.error.contains("Voice input unavailable"),
+            "{}",
+            store.bar.error
+        );
+        assert!(store.bar.error.contains("SKY_SPEECH_WHISPER_PROGRAM"));
+        assert_eq!(capture.starts(), 0);
+        assert!(!store.mic_active);
+        assert!(store
+            .speech_error
+            .as_deref()
+            .unwrap()
+            .contains("SKY_SPEECH_WHISPER_PROGRAM"));
+    }
+
+    #[test]
+    fn stop_during_listening_cancels_capture_and_new_turn_stops_listening() {
+        let (mut store, _driver, capture) = store_with_speech(
+            fake_chat(vec![]),
+            Arc::new(FakeAsr::new()),
+            None,
+            Arc::new(FakeTts::new()),
+            None,
+            Arc::new(FakePlayback::new()),
+            true,
+        );
+        store.toggle_mic_internal();
+        pump_until(&mut store, |s| s.bar.phase == BarPhase::Listening);
+        assert_eq!(capture.starts(), 1);
+        store.stop_no_cx();
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        assert!(!store.mic_active);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while capture.stops() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(capture.stops() >= 1);
+
+        // New typed turn while listening cancels capture through the same path.
+        store.toggle_mic_internal();
+        pump_until(&mut store, |s| s.bar.phase == BarPhase::Listening);
+        assert_eq!(capture.starts(), 2);
+        store.submit_text_no_cx("label Typed");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while capture.stops() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(capture.stops() >= 2);
+        assert!(!store.mic_active);
+        assert_eq!(
+            store.overlay.marks()[0],
+            crate::state::overlay::Mark::Label {
+                text: "Typed".into(),
+                x: 500.0,
+                y: 400.0
+            }
+        );
+    }
+
+    #[test]
+    fn tts_speaks_model_answer_and_stop_barges_in() {
+        let tts = Arc::new(FakeTts::new().with_audio(PcmAudio::tone(440.0, 250, 24_000, 0.1)));
+        let playback = Arc::new(FakePlayback::new().with_delay(Duration::from_millis(150)));
+        let (mut store, _driver, _capture) = store_with_speech(
+            fake_chat(vec![FakeReply::text("Hello answer. Second sentence.")]),
+            Arc::new(FakeAsr::new()),
+            None,
+            tts.clone(),
+            None,
+            playback.clone(),
+            true,
+        );
+        store.submit_text_no_cx("hello there");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert_eq!(store.bar.answer, "Hello answer. Second sentence.");
+        assert!(
+            tts.wait_for_calls(1, Duration::from_secs(2)),
+            "tts not called"
+        );
+        let texts = tts.texts();
+        assert!(texts.iter().any(|t| t == "Hello answer."), "{texts:?}");
+        assert!(
+            playback.wait_for_plays_started(1, Duration::from_secs(2)),
+            "playback never started"
+        );
+        store.stop_no_cx();
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while playback.stops() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(playback.stops() >= 1);
+        // No stuck queue: the active playback returns after barge-in.
+        assert!(tts.wait_idle(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn tts_is_skipped_when_disabled_and_error_is_honest_when_enabled() {
+        // Disabled: answer shown, no TTS engine call/playback.
+        let tts = Arc::new(FakeTts::new());
+        let playback = Arc::new(FakePlayback::new());
+        let (mut store, _driver, _capture) = store_with_speech(
+            fake_chat(vec![FakeReply::text("Quiet answer.")]),
+            Arc::new(FakeAsr::new()),
+            None,
+            tts.clone(),
+            None,
+            playback.clone(),
+            false,
+        );
+        store.submit_text_no_cx("hello there");
+        pump_until(&mut store, |s| {
+            s.completed_turns >= 1 && s.bar.phase == BarPhase::Answer
+        });
+        assert_eq!(store.bar.answer, "Quiet answer.");
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(tts.call_count(), 0);
+        assert_eq!(playback.plays_started(), 0);
+
+        // Enabled with missing config: answer preserved + explicit TTS error.
+        let (mut store, _driver, _capture) = store_with_speech(
+            fake_chat(vec![FakeReply::text("Answer stays.")]),
+            Arc::new(FakeAsr::new()),
+            None,
+            Arc::new(FakeTts::new()),
+            Some("SKY_SPEECH_TTS_EN_URL is required"),
+            Arc::new(FakePlayback::new()),
+            true,
+        );
+        store.submit_text_no_cx("hello there");
+        pump_until(&mut store, |s| s.speech_error.is_some());
+        assert_eq!(store.bar.answer, "Answer stays.");
+        assert_eq!(store.bar.phase, BarPhase::Answer);
+        assert!(store
+            .speech_error
+            .as_deref()
+            .unwrap()
+            .contains("SKY_SPEECH_TTS_EN_URL"));
+        assert!(
+            store.bar.status.contains("TTS unavailable"),
+            "{}",
+            store.bar.status
         );
     }
 }

@@ -51,7 +51,10 @@ no stale transcript dispatched. `cancel()` bumps/cancels cleanly; threads joined
 Adapters: `FakeAsr` deterministic scripted (delays/gates/errors, call recording),
 `WhisperCliAsr` (supervised CLI subprocess with timeout/cleanup; default engine plan for
 Whisper large-v3-turbo), `HttpAsr` (loopback multipart `/inference`-style JSON response),
-and future Qwen3-ASR/streaming sidecars behind same trait.
+`JsonLinesAsr` (supervised persistent sidecar protocol `{"id","wav","langs","beam"}` →
+`{"id","ok","text","lang"|"language","ms"}`; temp WAV cleanup, stale-id skip, timeout
+kill+reap, Drop/exit no orphan; faster-whisper/Hinata sidecar), and future
+Qwen3-ASR/streaming sidecars behind same trait.
 `SpeechEnginesConfig::{from_env, from_lookup, build}` constructs engines from explicit
 config/`SKY_SPEECH_*` env (no hardcoded machine paths; missing config/model/program gives
 explicit `SpeechError::Config`/`Unavailable`). Live engine integration/accuracy is measured
@@ -84,14 +87,16 @@ in `A-ASR-LIVE`; never fake success.
 
 Speech HTTP adapters accept only loopback `http://` endpoints (IPv4 loopback, localhost,
 IPv6 loopback), reject https/non-loopback/credentials/query/fragment, bound response size
-(16 MiB), enforce timeouts, and never log audio/transcripts by default. `tts_jsonl` child
-processes are supervised with timeout and reap; no orphan sidecars.
+(16 MiB), enforce timeouts, and never log audio/transcripts by default. `tts_jsonl` and
+`asr_jsonl` child processes are supervised with timeout and reap; no orphan sidecars.
 
 ## R-SPEECH-7 Engine environment config
 
 `SKY_SPEECH_*` keys (see `crates/sky-speech/src/config.rs`): `SKY_SPEECH_ASR_ENGINE`
-(`whisper-cli` default | `http`), `SKY_SPEECH_WHISPER_{PROGRAM,MODEL,ARGS,TIMEOUT_MS}`,
-`SKY_SPEECH_ASR_{URL,MODEL,TIMEOUT_MS}`; TTS EN/FA prefixes
+(`whisper-cli` default | `http` | `jsonl`), `SKY_SPEECH_WHISPER_{PROGRAM,MODEL,ARGS,TIMEOUT_MS}`,
+`SKY_SPEECH_ASR_{URL,MODEL,TIMEOUT_MS}` and JSON-lines ASR
+`SKY_SPEECH_ASR_{PROGRAM,ARGS,CWD,MODEL,TIMEOUT_MS}` (`MODEL` is HTTP model id or JSONL
+optional model path); TTS EN/FA prefixes
 `SKY_SPEECH_TTS_{EN,FA}_ENGINE` (`http` default EN, `jsonl` default FA) plus `_URL`,
 `_VOICE`, `_MODEL`, `_PROGRAM`, `_ARGS`, `_CWD`, `_TIMEOUT_MS`, `_RAW_SAMPLE_RATE`,
 `_OUT_DIR`. Missing required values fail explicitly naming the variable; timeouts and

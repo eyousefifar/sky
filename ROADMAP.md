@@ -167,8 +167,8 @@ measured on Mac.
 - Ensure fast-path trust/approval lists match `R-CORE-5`; review sheet uses Rust guard.
 - Build controlled fixture app window + 3 scripted multi-step tasks (10-task corpus S7);
   run with local VLM; injection/cancellation/approval tests green. **Status:** task
-  schema/runner + 3 deterministic scripted cases exist (`sky-eval tasks`); live
-  fixture-app/VLM run remains.
+  schema/runner + 3 deterministic scripted cases + GTK3 fixture app + 3 live cases +
+  guarded `sky-eval tasks --live` runner landed; live fixture-app/VLM run remains.
 
 **Verify:**
 ```bash

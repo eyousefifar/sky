@@ -11,8 +11,11 @@
 //! the driver's primary `DisplayGeometry`; toolkits that expose no accessibility
 //! tree unless a screen reader is enabled (e.g. Chromium without
 //! `--force-renderer-accessibility`) yield a focused window with an empty
-//! control list; non-control roles/text contents are never collected; walking
-//! is synchronous/sequential per node under [`ATSPI_TIME_BUDGET`].
+//! control list; Wayland-native GTK reports window-local extents (frame at
+//! `0,0`) while X11/XWayland GTK reports screen-global extents, so Wayland
+//! native GTK bounds are not globally placeable yet; non-control roles/text
+//! contents are never collected; walking is synchronous/sequential per node
+//! under [`ATSPI_TIME_BUDGET`].
 
 use crate::controls::{
     ControlMap, ControlRole, ControlSnapshot, RawControl, MAX_SNAPSHOT_CONTROLS,
@@ -727,5 +730,117 @@ mod tests {
             "bounded AT-SPI walk took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    #[ignore = "live AT-SPI controlled GTK3 fixture smoke; set SKY_LIVE=1"]
+    fn live_atspi_controlled_gtk_fixture_control_map() {
+        use std::process::{Command, Stdio};
+        if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
+            return;
+        }
+        if crate::linux::find_in_path("python3").is_none()
+            || crate::linux::LinuxDriver::detect().is_err()
+        {
+            eprintln!("controlled AT-SPI fixture skipped: python3 or X11/XWayland unavailable");
+            return;
+        }
+        let preflight = Command::new("python3")
+            .args([
+                "-c",
+                "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !matches!(preflight, Ok(status) if status.success()) {
+            eprintln!("controlled AT-SPI fixture skipped: python3 GI Gtk 3.0 unavailable");
+            return;
+        }
+        // Controlled fixture only: a throwaway GTK3 window with two buttons.
+        // Under GDK_BACKEND=x11 GTK reports screen-global AT-SPI extents;
+        // Wayland-native GTK reports window-local extents (documented limit).
+        const FIXTURE: &str = r#"
+import gi
+gi.require_version('Gtk','3.0')
+from gi.repository import Gtk, GLib
+w = Gtk.Window(title='Sky AT-SPI Probe')
+w.set_default_size(320, 180)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+box.pack_start(Gtk.Label(label='Sky controlled fixture'), True, True, 0)
+row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+row.pack_start(Gtk.Button(label='SkyCancel'), True, True, 0)
+row.pack_start(Gtk.Button(label='SkyOK'), True, True, 0)
+box.pack_start(row, True, True, 0)
+w.add(box)
+w.connect('destroy', Gtk.main_quit)
+GLib.timeout_add_seconds(10, Gtk.main_quit)
+w.show_all()
+Gtk.main()
+"#;
+        let child = Command::new("python3")
+            .arg("-c")
+            .arg(FIXTURE)
+            .env("GDK_BACKEND", "x11")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("controlled AT-SPI fixture skipped: spawn failed: {err}");
+                return;
+            }
+        };
+        let active = WindowInfo {
+            app: "Sky AT-SPI Probe".into(),
+            title: "Sky AT-SPI Probe".into(),
+            bounds: None,
+        };
+        // Include all X11/XWayland monitor coordinates for this fixture test;
+        // production passes the driver's primary display geometry.
+        let display = DisplayGeometry::new(0, 0, 5000, 3000, 1.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut found = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(map) = read_control_map(&display, Some(&active)) {
+                let has_ok = map
+                    .controls
+                    .iter()
+                    .any(|c| c.role == ControlRole::Button && c.name == "SkyOK");
+                let has_cancel = map
+                    .controls
+                    .iter()
+                    .any(|c| c.role == ControlRole::Button && c.name == "SkyCancel");
+                if has_ok && has_cancel {
+                    found = Some(map);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let map = found.expect("controlled GTK3 fixture did not expose SkyOK/SkyCancel via AT-SPI");
+        assert!(map.controls.len() <= MAX_SNAPSHOT_CONTROLS);
+        for control in &map.controls {
+            assert!(!control.name.contains('@'));
+            assert!(control.x >= 0.0 && control.x <= 1000.0);
+            assert!(control.y >= 0.0 && control.y <= 1000.0);
+        }
+        let ok = map
+            .controls
+            .iter()
+            .find(|c| c.name == "SkyOK")
+            .expect("SkyOK button");
+        let cancel = map
+            .controls
+            .iter()
+            .find(|c| c.name == "SkyCancel")
+            .expect("SkyCancel button");
+        assert_eq!(ok.role, ControlRole::Button);
+        assert_eq!(cancel.role, ControlRole::Button);
+        assert_ne!((ok.x, ok.y), (cancel.x, cancel.y));
     }
 }

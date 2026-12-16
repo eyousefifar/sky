@@ -257,7 +257,7 @@ mod gpui_tests {
     use super::*;
     use crate::services::{
         agent_settings, offline_agent_model, EventQueue, LocalModelBackend, ModelBackend,
-        ModelInfo, TurnEngine, UiWake,
+        ModelInfo, SpeechService, TurnEngine, UiWake,
     };
     use crate::store::AppStore;
     use crate::ui::theme::Theme;
@@ -285,6 +285,7 @@ mod gpui_tests {
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-gpui-overlay-no-models"),
         ));
+        let speech = SpeechService::production(queue.clone(), UiWake::none());
         let store_entity = cx.new(|_| {
             AppStore::new(
                 settings,
@@ -297,6 +298,7 @@ mod gpui_tests {
                     label: "Local · linux_fast".into(),
                 },
                 model_backend,
+                speech,
                 queue,
             )
         });
@@ -370,6 +372,7 @@ mod gpui_tests {
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-gpui-overlay-prod-no-models"),
         ));
+        let speech = SpeechService::production(queue.clone(), UiWake::none());
         let store_entity = cx.new(|_| {
             AppStore::new(
                 settings,
@@ -382,6 +385,7 @@ mod gpui_tests {
                     label: "Local · linux_fast".into(),
                 },
                 model_backend,
+                speech,
                 queue,
             )
         });

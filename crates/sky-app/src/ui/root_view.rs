@@ -1070,6 +1070,7 @@ impl SkyRoot {
         let settings_error = store.settings_error.clone();
         let offline = !store.backend_online;
         let model_ops_available = store.model_operations_available();
+        let model_server_status = store.model_server_status_label();
 
         let header = div()
             .flex()
@@ -1190,6 +1191,16 @@ impl SkyRoot {
                                 licenses
                             }
                         )),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(if model_server_status.starts_with("Running") {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        })
+                        .child(format!("Server: {model_server_status}")),
                 )
                 .into_any_element()
         } else {
@@ -2253,7 +2264,7 @@ mod gpui_tests {
     use super::*;
     use crate::services::{
         agent_settings, offline_agent_model, EventQueue, LocalModelBackend, ModelBackend,
-        ModelInfo, TurnEngine, UiWake,
+        ModelInfo, SpeechService, TurnEngine, UiWake,
     };
     use crate::store::ViewMode;
     use gpui::{TestAppContext, VisualTestContext};
@@ -2281,6 +2292,7 @@ mod gpui_tests {
         let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::with_cache_root(
             std::env::temp_dir().join("sky-gpui-test-no-models"),
         ));
+        let speech = SpeechService::production(queue.clone(), UiWake::none());
         AppStore::new(
             settings,
             settings_path,
@@ -2292,6 +2304,7 @@ mod gpui_tests {
                 label: "Local · linux_fast".into(),
             },
             model_backend,
+            speech,
             queue,
         )
     }

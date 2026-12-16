@@ -6,7 +6,9 @@
 
 use crate::controls::{clean_name, ControlMap, ControlRole};
 use crate::geometry::DisplayGeometry;
-use crate::traits::{ClickKind, Frame, PermissionState, Permissions, PlatformDriver, WindowInfo};
+use crate::traits::{
+    ClickKind, Frame, PermissionState, Permissions, PlatformDriver, RectPx, WindowInfo,
+};
 use sky_core::{canonical_app, SkyError};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -19,7 +21,7 @@ use x11rb::image::{Image, PixelLayout};
 use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::xproto::{
     ConnectionExt as XprotoExt, Window, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    KEY_RELEASE_EVENT,
 };
 use x11rb::protocol::xtest::ConnectionExt as XtestExt;
 use x11rb::rust_connection::RustConnection;
@@ -118,6 +120,191 @@ impl LinuxDriver {
         }
     }
 
+    fn capture_region_locked(
+        state: &X11State,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame, SkyError> {
+        Self::capture_drawable_locked(state, state.root, x, y, width, height)
+    }
+
+    fn capture_drawable_locked(
+        state: &X11State,
+        drawable: Window,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame, SkyError> {
+        if width == 0 || height == 0 {
+            return Err(SkyError::Backend(format!(
+                "X11 capture failed: zero size ({width}x{height})"
+            )));
+        }
+        let w = width.min(u16::MAX as u32) as u16;
+        let h = height.min(u16::MAX as u32) as u16;
+        let gx = x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let gy = y.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        // Use a depth-valid plane mask instead of Image::get's `!0`; some
+        // servers reject bits above the root depth with BadMatch.
+        let depth = state.conn.setup().roots[state.screen].root_depth;
+        let plane_mask = if depth >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << depth) - 1
+        };
+        let reply = x11rb::protocol::xproto::get_image(
+            &state.conn,
+            x11rb::protocol::xproto::ImageFormat::Z_PIXMAP,
+            drawable,
+            gx,
+            gy,
+            w,
+            h,
+            plane_mask,
+        )
+        .map_err(|e| {
+            SkyError::Backend(format!(
+                "X11 capture request failed on DISPLAY={} ({}x{} at {},{}): {e}",
+                state.display, w, h, x, y
+            ))
+        })?
+        .reply()
+        .map_err(|e| {
+            SkyError::Backend(format!(
+                "X11 capture failed on DISPLAY={} ({}x{} at {},{}): {e}",
+                state.display, w, h, x, y
+            ))
+        })?;
+        let image = Image::get_from_reply(state.conn.setup(), w, h, reply).map_err(|e| {
+            SkyError::Backend(format!(
+                "X11 capture decode failed on DISPLAY={} ({}x{} at {},{}): {e}",
+                state.display, w, h, x, y
+            ))
+        })?;
+        let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+        for yy in 0..h {
+            for xx in 0..w {
+                let pixel = image.get_pixel(xx, yy);
+                let (r, g, b) = state.layout.decode(pixel);
+                rgba.extend_from_slice(&[(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8, 255]);
+            }
+        }
+        Frame::from_rgba(w as u32, h as u32, &rgba)
+    }
+
+    /// Capture a root-coordinate rectangle (used by isolated eval fixture windows).
+    #[doc(hidden)]
+    pub fn capture_rect_px(
+        &self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame, SkyError> {
+        let state = self.state.lock().unwrap();
+        Self::capture_region_locked(&state, x, y, width, height)
+    }
+
+    /// Capture a specific X11 window drawable (works on COSMIC XWayland where
+    /// root GetImage can return BadMatch). Used by the guarded eval fixture.
+    #[doc(hidden)]
+    pub fn capture_window_px(
+        &self,
+        window_id: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Frame, SkyError> {
+        let state = self.state.lock().unwrap();
+        Self::capture_drawable_locked(&state, window_id, 0, 0, width, height)
+    }
+
+    /// Move the pointer to absolute root coordinates (used by guarded eval drivers).
+    #[doc(hidden)]
+    pub fn move_pointer_px(&self, x: i32, y: i32) -> Result<(), SkyError> {
+        let state = self.state.lock().unwrap();
+        let gx = x.clamp(0, i16::MAX as i32) as i16;
+        let gy = y.clamp(0, i16::MAX as i32) as i16;
+        state
+            .conn
+            .warp_pointer(0u32, state.root, 0, 0, 0, 0, gx, gy)
+            .map_err(|e| SkyError::Backend(format!("X11 warp pointer failed: {e}")))?;
+        state
+            .conn
+            .sync()
+            .map_err(|e| SkyError::Backend(format!("X11 sync after motion: {e}")))?;
+        // Let the Wayland compositor observe the new pointer location first.
+        std::thread::sleep(Duration::from_millis(30));
+        Ok(())
+    }
+
+    /// Query the pointer in absolute root coordinates.
+    #[doc(hidden)]
+    pub fn pointer_position_px(&self) -> Result<(i32, i32), SkyError> {
+        let state = self.state.lock().unwrap();
+        let reply = state
+            .conn
+            .query_pointer(state.root)
+            .map_err(|e| SkyError::Backend(e.to_string()))?
+            .reply()
+            .map_err(|e| SkyError::Backend(e.to_string()))?;
+        Ok((reply.root_x as i32, reply.root_y as i32))
+    }
+
+    /// Window currently under the pointer (root child), for guarded eval input.
+    #[doc(hidden)]
+    pub fn pointer_window_px(&self) -> Result<u32, SkyError> {
+        let state = self.state.lock().unwrap();
+        let reply = state
+            .conn
+            .query_pointer(state.root)
+            .map_err(|e| SkyError::Backend(e.to_string()))?
+            .reply()
+            .map_err(|e| SkyError::Backend(e.to_string()))?;
+        Ok(reply.child)
+    }
+
+    /// Bounds of a specific X11 window in root coordinates.
+    #[doc(hidden)]
+    pub fn window_bounds_px(&self, window: u32) -> Result<RectPx, SkyError> {
+        let state = self.state.lock().unwrap();
+        let geom = state
+            .conn
+            .get_geometry(window)
+            .map_err(|e| SkyError::Backend(e.to_string()))?
+            .reply()
+            .map_err(|e| SkyError::Backend(format!("window geometry: {e}")))?;
+        let translated = state
+            .conn
+            .translate_coordinates(window, state.root, 0, 0)
+            .map_err(|e| SkyError::Backend(e.to_string()))?
+            .reply()
+            .map_err(|e| SkyError::Backend(format!("window translate: {e}")))?;
+        Ok(RectPx {
+            x: translated.dst_x as i32,
+            y: translated.dst_y as i32,
+            w: geom.width as u32,
+            h: geom.height as u32,
+        })
+    }
+
+    /// Focus a specific X11 window (used by the guarded eval fixture driver).
+    #[doc(hidden)]
+    pub fn focus_window_px(&self, window: u32) -> Result<(), SkyError> {
+        let state = self.state.lock().unwrap();
+        state
+            .conn
+            .set_input_focus(x11rb::protocol::xproto::InputFocus::PARENT, window, 0u32)
+            .map_err(|e| SkyError::Backend(format!("set_input_focus: {e}")))?;
+        state
+            .conn
+            .sync()
+            .map_err(|e| SkyError::Backend(format!("X11 sync after focus: {e}")))?;
+        Ok(())
+    }
+
     fn geometry_for(state: &X11State) -> DisplayGeometry {
         if let Ok(cookie) = state.conn.randr_get_monitors(state.root, true) {
             if let Ok(reply) = cookie.reply() {
@@ -171,14 +358,19 @@ impl LinuxDriver {
         let (gx, gy) = geo.norm_to_logical(nx.clamp(0.0, 1000.0), ny.clamp(0.0, 1000.0));
         let gx = gx.round().clamp(0.0, i16::MAX as f64) as i16;
         let gy = gy.round().clamp(0.0, i16::MAX as f64) as i16;
+        // XWarpPointer works on COSMIC XWayland where XTest fake motion is
+        // ignored by the server; buttons/keys still use XTest below.
         state
             .conn
-            .xtest_fake_input(MOTION_NOTIFY_EVENT, 0, 0, state.root, gx, gy, 0)
-            .map_err(|e| SkyError::Backend(format!("XTest motion failed: {e}")))?;
+            .warp_pointer(0u32, state.root, 0, 0, 0, 0, gx, gy)
+            .map_err(|e| SkyError::Backend(format!("X11 warp pointer failed: {e}")))?;
         state
             .conn
             .sync()
             .map_err(|e| SkyError::Backend(format!("X11 sync after motion: {e}")))?;
+        // Let the Wayland compositor observe the new pointer location before a
+        // following synthetic button press is routed.
+        std::thread::sleep(Duration::from_millis(30));
         Ok(())
     }
 
@@ -409,31 +601,7 @@ impl PlatformDriver for LinuxDriver {
                 state.display, geo.width, geo.height
             )));
         }
-        let w = geo.width.min(u16::MAX as u32) as u16;
-        let h = geo.height.min(u16::MAX as u32) as u16;
-        let (image, _visual) = Image::get(
-            &state.conn,
-            state.root,
-            geo.x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            geo.y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            w,
-            h,
-        )
-        .map_err(|e| {
-            SkyError::Backend(format!(
-                "X11 capture failed on DISPLAY={} ({}x{} at {},{}): {e}",
-                state.display, w, h, geo.x, geo.y
-            ))
-        })?;
-        let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
-        for y in 0..h {
-            for x in 0..w {
-                let pixel = image.get_pixel(x, y);
-                let (r, g, b) = state.layout.decode(pixel);
-                rgba.extend_from_slice(&[(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8, 255]);
-            }
-        }
-        Frame::from_rgba(w as u32, h as u32, &rgba)
+        Self::capture_region_locked(&state, geo.x, geo.y, geo.width, geo.height)
     }
 
     fn pointer_position(&self) -> Result<(f32, f32), SkyError> {
@@ -1113,7 +1281,7 @@ pub fn probe() -> ProbeReport {
         report.permissions.screen_capture = PermissionState::Unknown;
         report.permissions.input_control = PermissionState::Unknown;
         report.notes.push(
-            "Portal backend selected (`linux-portal`): Screenshot portal capture + RemoteDesktop pointer/keyboard input; interactive consent is required per capture/session (timeout `SKY_PORTAL_CONSENT_TIMEOUT_SECS`, pending requests are closed on timeout). PipeWire ScreenCast frame streaming is not implemented (ScreenCast only supplies stream metadata for absolute pointer when available); restore tokens are in-memory only."
+            "Portal backend selected (`linux-portal`): Screenshot portal capture + RemoteDesktop pointer/keyboard input; interactive consent is required per capture/session (timeout `SKY_PORTAL_CONSENT_TIMEOUT_SECS`, pending requests are closed on timeout). PipeWire ScreenCast frame streaming is not implemented (ScreenCast only supplies stream metadata for absolute pointer when available); restore tokens are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/sky/portal-restore-token` (0600, atomic)."
                 .into(),
         );
         if report.x11_connected {
@@ -1178,7 +1346,7 @@ pub fn probe() -> ProbeReport {
     }
     if report.atspi_available {
         report.notes.push(format!(
-            "AT-SPI bus reachable ({} top-level apps); zbus control-map tree reader active (bounded walk, role allowlist/redaction/caps); focused app/window detection is best-effort and returns None on timeout."
+            "AT-SPI bus reachable ({} top-level apps); zbus control-map tree reader active (bounded walk, role allowlist/redaction/caps); focused app/window detection is best-effort and returns None on timeout. Wayland-native GTK may report window-local extents; X11/XWayland GTK reports screen-global extents."
             , report.atspi_apps
         ));
     } else {

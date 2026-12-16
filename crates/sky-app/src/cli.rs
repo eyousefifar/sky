@@ -30,6 +30,9 @@ pub struct Cli {
     /// Print platform probe JSON and exit (Linux COSMIC/X11 capabilities)
     #[arg(long)]
     pub probe: bool,
+    /// Download and verify model files into the cache dir, then exit
+    #[arg(long, value_name = "MODEL_ID")]
+    pub download: Option<String>,
 }
 
 impl Cli {
@@ -53,7 +56,7 @@ impl Cli {
     }
 
     pub fn is_default_launch(&self) -> bool {
-        !self.probe && self.ipc_command().is_none()
+        !self.probe && self.download.is_none() && self.ipc_command().is_none()
     }
 }
 
@@ -92,6 +95,12 @@ mod tests {
         let probe = Cli::try_parse_from(["sky", "--probe"]).unwrap();
         assert!(probe.probe);
         assert!(!probe.is_default_launch());
+        let download = Cli::try_parse_from(["sky", "--download", "lfm3_vl_2b"]).unwrap();
+        assert_eq!(download.download.as_deref(), Some("lfm3_vl_2b"));
+        assert!(!download.is_default_launch());
+        assert!(download.ipc_command().is_none());
+        let missing = Cli::try_parse_from(["sky", "--download"]);
+        assert!(missing.is_err());
     }
 
     #[test]

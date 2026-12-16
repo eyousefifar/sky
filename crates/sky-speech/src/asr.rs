@@ -351,12 +351,12 @@ impl AsrEngine for FakeAsr {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-struct TempWav {
+pub(crate) struct TempWav {
     path: PathBuf,
 }
 
 impl TempWav {
-    fn create(audio: &PcmAudio) -> Result<Self, SpeechError> {
+    pub(crate) fn create(audio: &PcmAudio) -> Result<Self, SpeechError> {
         let bytes = audio.to_wav()?;
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
@@ -365,7 +365,7 @@ impl TempWav {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }

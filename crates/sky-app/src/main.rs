@@ -19,7 +19,7 @@ use futures::StreamExt;
 use gpui::{App, AppContext, QuitMode};
 use gpui_platform::application;
 use services::events::EventQueue;
-use services::{LocalModelBackend, ModelBackend};
+use services::{LocalModelBackend, ModelBackend, SpeechService};
 use sky_core::{ModelsConfig, Settings};
 use sky_platform::{IpcClient, IpcCommand, IpcServer, PlatformDriver};
 use std::path::PathBuf;
@@ -34,6 +34,10 @@ use ui::window::{
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    if let Some(model_id) = cli.download.as_deref() {
+        return run_download(model_id);
+    }
 
     if cli.probe {
         println!("{}", cli::probe_json());
@@ -101,6 +105,48 @@ fn send_ipc(command: IpcCommand) -> ExitCode {
     }
 }
 
+fn run_download(model_id: &str) -> ExitCode {
+    let models = load_models();
+    if !models.models.contains_key(model_id) {
+        eprintln!(
+            "sky: unknown model '{model_id}' (known: {})",
+            models.models.keys().cloned().collect::<Vec<_>>().join(", ")
+        );
+        return ExitCode::FAILURE;
+    }
+    let backend = LocalModelBackend::from_env();
+    let mut last_bucket: Option<u64> = None;
+    let mut progress = |done: u64, total: u64| {
+        let pct = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+        let bucket = pct / 10;
+        if last_bucket != Some(bucket) {
+            last_bucket = Some(bucket);
+            if total > 0 {
+                eprintln!(
+                    "Downloading {model_id}: {pct}% ({:.1}/{:.1} MiB)",
+                    done as f64 / (1024.0 * 1024.0),
+                    total as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                eprintln!(
+                    "Downloading {model_id}: {:.1} MiB",
+                    done as f64 / (1024.0 * 1024.0)
+                );
+            }
+        }
+    };
+    match backend.download(model_id, &models, Some(&mut progress)) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("sky: download failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn load_settings() -> Settings {
     let path = Settings::path();
     if path.exists() {
@@ -139,11 +185,15 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
     let models = load_models();
     let driver: Arc<dyn PlatformDriver> = sky_platform::detect();
     let profile = settings.model_profile.clone();
-    let model_backend: Arc<dyn ModelBackend> = Arc::new(LocalModelBackend::from_env());
+    let local_backend = Arc::new(LocalModelBackend::from_env());
+    local_backend.select_profile(&profile, &models);
+    let model_slot = local_backend.slot();
+    let model_backend: Arc<dyn ModelBackend> = local_backend;
     let queue = EventQueue::new();
     let (wake_tx, wake_rx) = futures::channel::mpsc::unbounded::<()>();
     let wake = services::UiWake::new(cx.foreground_executor().to_send(), wake_tx);
-    let (agent_model, model_info) = services::production_agent_model(&profile, &models);
+    let (agent_model, model_info) = services::production_agent_model(&profile, model_slot);
+    let speech = SpeechService::production(queue.clone(), wake.clone());
     let engine = services::TurnEngine::spawn(
         agent_model,
         driver.clone(),
@@ -160,6 +210,7 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
             engine,
             model_info,
             model_backend,
+            speech,
             queue.clone(),
         )
     });
@@ -176,6 +227,7 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
     cx.spawn(async move |cx| {
         let mut last_tick = Instant::now();
         let mut wake_rx = wake_rx;
+        let mut shutdown_pending = false;
         loop {
             {
                 let timer = cx.background_executor().timer(Duration::from_millis(20));
@@ -205,6 +257,7 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
 
             let mut quit = false;
             cx.update(|cx| {
+                let mut shutdown_complete = false;
                 for cmd in commands {
                     services::log::log_event("ipc", serde_json::json!({"command": cmd.as_str()}));
                     match cmd {
@@ -229,12 +282,37 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
                                 }
                                 *guard = None;
                             }
-                            quit = true;
+                            if !shutdown_pending {
+                                shutdown_pending = true;
+                                let backend =
+                                    store_for_loop.update(cx, |s, _cx| s.shutdown_for_quit());
+                                let queue = queue_for_loop.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("sky-shutdown".into())
+                                    .spawn(move || {
+                                        let (ok, message) = match backend.stop() {
+                                            Ok(message) => (true, message),
+                                            Err(error) => (false, error),
+                                        };
+                                        queue.push(services::AppEvent::ShutdownComplete {
+                                            ok,
+                                            message,
+                                        });
+                                    });
+                            }
                         }
                         IpcCommand::Ping => {}
                     }
                 }
                 for event in events {
+                    if let services::AppEvent::ShutdownComplete { ok, message } = &event {
+                        services::log::log_event(
+                            "shutdown_complete",
+                            serde_json::json!({"ok": ok, "message": message}),
+                        );
+                        shutdown_complete = true;
+                        continue;
+                    }
                     store_for_loop.update(cx, |s, cx| {
                         s.handle_event(event, Instant::now(), cx);
                     });
@@ -243,6 +321,10 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
                     store_for_loop.update(cx, |s, cx| {
                         s.tick(Instant::now(), cx);
                     });
+                }
+                if shutdown_complete && shutdown_pending {
+                    shutdown_pending = false;
+                    quit = true;
                 }
                 if !quit {
                     sync_bar_window(cx, &wm_for_loop, &store_for_loop);

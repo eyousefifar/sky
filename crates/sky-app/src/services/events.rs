@@ -6,6 +6,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechScope {
+    Mic,
+    Tts,
+}
+
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     /// Overlay draw emitted by the production `Agent` via its `OverlaySink`
@@ -30,12 +36,35 @@ pub enum AppEvent {
         outcome: Result<TurnOutcome, String>,
         elapsed_us: u64,
     },
+    /// Background model download progress for the selected model file.
+    ModelProgress {
+        model_id: String,
+        done: u64,
+        total: u64,
+    },
     /// Background model download/load/stop status message.
     ModelOperation {
         message: String,
         ok: bool,
         refresh_status: bool,
     },
+    /// Microphone capture actually started for the requested epoch.
+    SpeechStarted { epoch: u64 },
+    /// Explicit speech failure (missing config/engine, capture, ASR, TTS, ...).
+    SpeechError {
+        epoch: u64,
+        scope: SpeechScope,
+        message: String,
+    },
+    /// Voice transcript from the production speech pipeline; dispatched into
+    /// the same `TurnEngine` as typed input if its epoch is still current.
+    VoiceTranscript {
+        epoch: u64,
+        text: String,
+        used_early: bool,
+    },
+    /// Background shutdown cleanup finished (model server stopped, etc.).
+    ShutdownComplete { ok: bool, message: String },
 }
 
 #[derive(Clone, Default)]

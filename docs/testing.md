@@ -85,10 +85,16 @@ actions, not durations. Current GPUI test coverage gap is in `STATE.md`/`ROADMAP
 - `eval/speech_manifest.jsonl` + `eval/speech/*.wav`: 10 EN + 10 FA 16 kHz mono synthetic
   clips with transcript/command/language; consumed by `sky-eval voice` (FakeAsr reference
   transcript + simulated latency; validates pipeline structure only).
-- `eval/tasks/` — scripted multi-step task fixtures (`cases.jsonl` schema in
-  `eval/tasks/README.md`); `sky-eval tasks` currently runs deterministic scripted
-  AgentModel cases (`live_fixture_tasks_measured=false`) and is the scaffold for the live
-  controlled-fixture tasks (`A-TASK-LOOP`). Live fixture-app runs still need recording.
+- `eval/tasks/` — scripted multi-step task fixtures (`cases.jsonl` deterministic schema in
+  `eval/tasks/README.md`, plus `live_cases.jsonl` for the controlled fixture app).
+  `sky-eval tasks` runs deterministic scripted AgentModel cases
+  (`live_fixture_tasks_measured=false`); `sky-eval tasks --live --server-url http://127.0.0.1:PORT/v1`
+  (or `SKY_TASK_SERVER_URL`) launches `eval/fixture_app/fixture_app.py` (GTK3 on
+  `GDK_BACKEND=x11`, needs `python3` PyGObject GTK3 + `xdotool` + X11/XWayland), guards
+  input/capture to the fixture window title/bounds, denies open/record/copy_region, records
+  approvals (eval-only auto-allow approver), checks object-subset final state, and writes
+  `eval/results/tasks_live.json`. Live 3-task run still needs recording on a controlled
+  desktop with a local model server; default deterministic eval remains safe.
 - `eval/results/`: pretty JSON outputs from evals. Standard `meta` fields include date,
   non-empty machine/session, crate version, commit, and prompt fingerprint; model/engine
   runs also record model/file/quant/flags/engine version where applicable. Pointing output

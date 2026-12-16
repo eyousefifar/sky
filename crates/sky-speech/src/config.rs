@@ -8,16 +8,18 @@
 //! `SpeechError::Unavailable`.
 //!
 //! Environment variables:
-//! - ASR: `SKY_SPEECH_ASR_ENGINE` (`whisper-cli` default | `http`),
+//! - ASR: `SKY_SPEECH_ASR_ENGINE` (`whisper-cli` default | `http` | `jsonl`),
 //!   `SKY_SPEECH_WHISPER_PROGRAM`, `SKY_SPEECH_WHISPER_MODEL`,
 //!   `SKY_SPEECH_WHISPER_ARGS`, `SKY_SPEECH_WHISPER_TIMEOUT_MS`,
-//!   `SKY_SPEECH_ASR_URL`, `SKY_SPEECH_ASR_MODEL`,
+//!   `SKY_SPEECH_ASR_URL`, `SKY_SPEECH_ASR_PROGRAM`, `SKY_SPEECH_ASR_ARGS`,
+//!   `SKY_SPEECH_ASR_CWD`, `SKY_SPEECH_ASR_MODEL`,
 //!   `SKY_SPEECH_ASR_TIMEOUT_MS`.
 //! - TTS: `{SKY_SPEECH_TTS_EN,SKY_SPEECH_TTS_FA}_ENGINE` (`http` default for
 //!   EN, `jsonl` default for FA) plus `_URL`, `_VOICE`, `_MODEL`, `_PROGRAM`,
 //!   `_ARGS`, `_CWD`, `_TIMEOUT_MS`, `_RAW_SAMPLE_RATE`, `_OUT_DIR`.
 
 use crate::asr::{AsrEngine, AsrOptions, HttpAsr, WhisperCliAsr};
+use crate::asr_jsonl::{JsonLinesAsr, JsonLinesAsrConfig};
 use crate::audio::Playback;
 use crate::endpointer::EndpointerConfig;
 use crate::error::SpeechError;
@@ -39,6 +41,9 @@ pub const ENV_WHISPER_ARGS: &str = "SKY_SPEECH_WHISPER_ARGS";
 pub const ENV_WHISPER_TIMEOUT_MS: &str = "SKY_SPEECH_WHISPER_TIMEOUT_MS";
 pub const ENV_ASR_URL: &str = "SKY_SPEECH_ASR_URL";
 pub const ENV_ASR_MODEL: &str = "SKY_SPEECH_ASR_MODEL";
+pub const ENV_ASR_PROGRAM: &str = "SKY_SPEECH_ASR_PROGRAM";
+pub const ENV_ASR_ARGS: &str = "SKY_SPEECH_ASR_ARGS";
+pub const ENV_ASR_CWD: &str = "SKY_SPEECH_ASR_CWD";
 pub const ENV_ASR_TIMEOUT_MS: &str = "SKY_SPEECH_ASR_TIMEOUT_MS";
 pub const ENV_TTS_EN_PREFIX: &str = "SKY_SPEECH_TTS_EN";
 pub const ENV_TTS_FA_PREFIX: &str = "SKY_SPEECH_TTS_FA";
@@ -59,6 +64,13 @@ pub enum AsrEngineConfig {
         model: Option<String>,
         timeout: Duration,
     },
+    JsonLines {
+        program: PathBuf,
+        args: Vec<String>,
+        model_path: Option<PathBuf>,
+        cwd: Option<PathBuf>,
+        timeout: Duration,
+    },
 }
 
 impl AsrEngineConfig {
@@ -77,6 +89,41 @@ impl AsrEngineConfig {
             model: None,
             timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
         }
+    }
+
+    pub fn jsonl(program: impl Into<PathBuf>) -> Self {
+        Self::JsonLines {
+            program: program.into(),
+            args: Vec::new(),
+            model_path: None,
+            cwd: None,
+            timeout: Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS),
+        }
+    }
+
+    /// Spawn the JSON-lines ASR sidecar if this is a sidecar configuration.
+    pub fn spawn_jsonl(&self) -> Result<Option<JsonLinesAsr>, SpeechError> {
+        let AsrEngineConfig::JsonLines {
+            program,
+            args,
+            model_path,
+            cwd,
+            timeout,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let program = resolve_program(program)?;
+        let mut config = JsonLinesAsrConfig::new(program)
+            .with_args(args.clone())
+            .with_timeout(*timeout);
+        if let Some(model_path) = model_path {
+            config = config.with_model_path(model_path.clone());
+        }
+        if let Some(cwd) = cwd {
+            config = config.with_cwd(cwd.clone());
+        }
+        Ok(Some(JsonLinesAsr::spawn(config)?))
     }
 
     pub fn build(&self) -> Result<Arc<dyn AsrEngine>, SpeechError> {
@@ -109,6 +156,12 @@ impl AsrEngineConfig {
                 if let Some(model) = model {
                     asr = asr.with_model(model.clone());
                 }
+                Ok(Arc::new(asr))
+            }
+            AsrEngineConfig::JsonLines { .. } => {
+                let asr = self.spawn_jsonl()?.ok_or_else(|| {
+                    SpeechError::Config("expected a JSON-lines ASR configuration".into())
+                })?;
                 Ok(Arc::new(asr))
             }
         }
@@ -252,9 +305,16 @@ impl SpeechEnginesConfig {
                 model: get(ENV_ASR_MODEL),
                 timeout: parse_timeout(&get, ENV_ASR_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)?,
             },
+            "jsonl" | "json-lines" | "json_lines" => AsrEngineConfig::JsonLines {
+                program: PathBuf::from(required(&get, ENV_ASR_PROGRAM)?),
+                args: parse_args(&get, ENV_ASR_ARGS)?,
+                model_path: get(ENV_ASR_MODEL).map(PathBuf::from),
+                cwd: get(ENV_ASR_CWD).map(PathBuf::from),
+                timeout: parse_timeout(&get, ENV_ASR_TIMEOUT_MS, DEFAULT_HTTP_TIMEOUT_MS)?,
+            },
             _ => {
                 return Err(SpeechError::Config(format!(
-                    "{ENV_ASR_ENGINE} must be \"whisper-cli\" or \"http\", got {asr_engine:?}"
+                    "{ENV_ASR_ENGINE} must be \"whisper-cli\", \"http\" or \"jsonl\", got {asr_engine:?}"
                 )))
             }
         };
@@ -586,6 +646,10 @@ mod tests {
             err.to_string().contains("SKY_SPEECH_TTS_FA_PROGRAM"),
             "{err}"
         );
+
+        let err =
+            SpeechEnginesConfig::from_lookup(lookup(&[(ENV_ASR_ENGINE, "jsonl")])).unwrap_err();
+        assert!(err.to_string().contains(ENV_ASR_PROGRAM), "{err}");
     }
 
     #[test]
@@ -832,6 +896,57 @@ mod tests {
         drop(engines);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn builds_jsonl_asr_sidecar_from_env_and_transcribes() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("model_dir");
+        std::fs::create_dir_all(&model).unwrap();
+        let script = r#"#!/bin/sh
+[ "$1" = "--serve" ] || exit 2
+[ "$2" = "--model" ] || exit 3
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{"id":%s,"ok":true,"text":"factory transcript","lang":"en","ms":4}\n' "$id"
+done
+"#;
+        let program = write_executable(dir.path(), "fake-asr-jsonl.sh", script);
+        let pairs = vec![
+            (ENV_ASR_ENGINE, "jsonl"),
+            (ENV_ASR_PROGRAM, program.to_str().unwrap()),
+            (ENV_ASR_ARGS, "--serve --model large-v3-turbo"),
+            (ENV_ASR_MODEL, model.to_str().unwrap()),
+            (ENV_ASR_TIMEOUT_MS, "4000"),
+            ("SKY_SPEECH_TTS_EN_ENGINE", "http"),
+            (
+                "SKY_SPEECH_TTS_EN_URL",
+                "http://127.0.0.1:9/v1/audio/speech",
+            ),
+            ("SKY_SPEECH_TTS_FA_ENGINE", "http"),
+            (
+                "SKY_SPEECH_TTS_FA_URL",
+                "http://127.0.0.1:9/v1/audio/speech",
+            ),
+        ];
+        let config = SpeechEnginesConfig::from_lookup(lookup(&pairs)).unwrap();
+        let engines = config.build().unwrap();
+        assert_eq!(engines.asr_name(), "json-lines-asr");
+        let audio = crate::pcm::PcmAudio::tone(440.0, 40, 16_000, 0.3);
+        let result = engines
+            .asr
+            .transcribe(
+                &audio,
+                &AsrOptions {
+                    language: Some("en".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(result.text, "factory transcript");
+        assert_eq!(result.language.as_deref(), Some("en"));
+        drop(engines);
+    }
+
     #[test]
     fn speech_engines_wire_pipeline_and_queue() {
         let asr = Arc::new(FakeAsr::scripted(&["ignore"]));
@@ -881,6 +996,27 @@ mod tests {
             .join(" ")
     }
 
+    fn char_edit_distance(a: &str, b: &str) -> usize {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        let mut current = vec![0usize; b.len() + 1];
+        for (i, ca) in a.iter().enumerate() {
+            current[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let cost = usize::from(ca != cb);
+                current[j + 1] = (prev[j + 1] + 1).min(current[j] + 1).min(prev[j] + cost);
+            }
+            std::mem::swap(&mut prev, &mut current);
+        }
+        prev[b.len()]
+    }
+
+    fn char_error_rate(expected: &str, got: &str) -> f64 {
+        let expected_chars = expected.chars().count().max(1);
+        char_edit_distance(expected, got) as f64 / expected_chars as f64
+    }
+
     #[test]
     #[ignore = "live ASR bake-off; set SKY_LIVE=1 and SKY_SPEECH_ASR_* env"]
     fn live_asr_manifest_bakeoff() {
@@ -890,12 +1026,15 @@ mod tests {
         let config = SpeechEnginesConfig::from_env().expect("valid SKY_SPEECH_* env");
         let asr = config.asr.build().expect("build live ASR engine");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let manifest = root.join("eval/speech_manifest.jsonl");
+        let manifest = std::env::var_os("SKY_SPEECH_ASR_MANIFEST")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("eval/speech_manifest.jsonl"));
         let text = std::fs::read_to_string(&manifest)
             .unwrap_or_else(|e| panic!("read {}: {e}", manifest.display()));
         let mut total = 0usize;
         let mut exact = 0usize;
         let mut errors = 0usize;
+        let mut cer_sum = 0.0f64;
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
@@ -915,12 +1054,16 @@ mod tests {
             let started = Instant::now();
             match asr.transcribe(&audio, &options) {
                 Ok(result) => {
-                    let ok = normalize_text(&result.text) == normalize_text(expected);
+                    let norm_expected = normalize_text(expected);
+                    let norm_got = normalize_text(&result.text);
+                    let ok = norm_got == norm_expected;
                     if ok {
                         exact += 1;
                     }
+                    let cer = char_error_rate(&norm_expected, &norm_got);
+                    cer_sum += cer;
                     println!(
-                        "[{index}] lang={language} ok={ok} engine_ms={} wall_ms={} expected={expected:?} got={:?}",
+                        "[{index}] clip={clip} lang={language} ok={ok} cer={cer:.3} engine_ms={} wall_ms={} expected={expected:?} got={:?}",
                         result.latency_ms,
                         started.elapsed().as_millis(),
                         result.text
@@ -928,17 +1071,130 @@ mod tests {
                 }
                 Err(error) => {
                     errors += 1;
-                    println!("[{index}] lang={language} ERROR: {error}");
+                    println!("[{index}] clip={clip} lang={language} ERROR: {error}");
                 }
             }
             total += 1;
         }
+        let mean_cer = if total > 0 {
+            cer_sum / total as f64
+        } else {
+            0.0
+        };
         println!(
-            "asr bakeoff: exact={exact}/{total} errors={errors} engine={}",
+            "asr bakeoff: exact={exact}/{total} mean_cer={mean_cer:.3} errors={errors} engine={}",
             asr.name()
         );
         assert!(total > 0, "empty speech manifest");
         assert_eq!(errors, 0, "ASR engine errors during live bake-off");
+    }
+
+    const BAKEOFF_EN: [&str; 10] = [
+        "scroll down",
+        "scroll up",
+        "new tab",
+        "open calculator",
+        "click",
+        "type Hello",
+        "label Hello",
+        "screenshot",
+        "copy selection",
+        "paste",
+    ];
+
+    const BAKEOFF_FA: [&str; 10] = [
+        "به پایین برو",
+        "به بالا برو",
+        "تب جدید باز کن",
+        "ماشین حساب را باز کن",
+        "کلیک کن",
+        "کپی کن",
+        "بچسبان",
+        "اسکرین شات",
+        "تایپ کن سلام",
+        "نوار آدرس",
+    ];
+
+    #[test]
+    #[ignore = "live TTS corpus generation; set SKY_LIVE=1, SKY_SPEECH_TTS_* env and SKY_SPEECH_BAKEOFF_DIR"]
+    fn live_tts_generate_bakeoff_corpus() {
+        if std::env::var("SKY_LIVE").ok().as_deref() != Some("1") {
+            return;
+        }
+        let out_dir = std::env::var_os("SKY_SPEECH_BAKEOFF_DIR")
+            .map(PathBuf::from)
+            .expect("set SKY_SPEECH_BAKEOFF_DIR for generated clips/results");
+        std::fs::create_dir_all(&out_dir).expect("create bakeoff dir");
+        let config = SpeechEnginesConfig::from_env().expect("valid SKY_SPEECH_* env");
+        let en = config.tts_en.build().expect("build EN TTS");
+        let fa = config.tts_fa.build().expect("build FA TTS");
+        let router = TtsRouter::new(en, fa);
+        let mut manifest_lines = Vec::new();
+        let mut metric_lines = Vec::new();
+        let mut cases: Vec<(String, &str, crate::tts::TtsLanguage)> = Vec::new();
+        for (i, text) in BAKEOFF_EN.iter().enumerate() {
+            cases.push((format!("en_{i:02}.wav"), text, crate::tts::TtsLanguage::En));
+        }
+        for (i, text) in BAKEOFF_FA.iter().enumerate() {
+            cases.push((format!("fa_{i:02}.wav"), text, crate::tts::TtsLanguage::Fa));
+        }
+        for (file, text, expected_lang) in cases {
+            let started = Instant::now();
+            let (lang, audio) = router
+                .synthesize_routed(text, &TtsOptions::default())
+                .unwrap_or_else(|e| panic!("TTS {file} {text:?}: {e}"));
+            assert_eq!(lang, expected_lang, "script routing for {text:?}");
+            assert!(!audio.is_empty(), "empty audio for {text:?}");
+            let path = out_dir.join(&file);
+            audio
+                .write_wav_file(&path)
+                .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+            let wall_ms = started.elapsed().as_millis() as u64;
+            let lang_code = expected_lang.code();
+            manifest_lines.push(
+                serde_json::json!({
+                    "clip": path.to_string_lossy(),
+                    "transcript": text,
+                    "command": text,
+                    "language": lang_code,
+                    "expected_route": "fast",
+                })
+                .to_string(),
+            );
+            metric_lines.push(
+                serde_json::json!({
+                    "clip": path.to_string_lossy(),
+                    "language": lang_code,
+                    "text": text,
+                    "synth_wall_ms": wall_ms,
+                    "duration_ms": audio.duration_ms(),
+                    "samples": audio.len(),
+                    "sample_rate": audio.sample_rate(),
+                    "engine": router.engine_for(expected_lang).name(),
+                })
+                .to_string(),
+            );
+            std::fs::write(
+                out_dir.join("manifest.jsonl"),
+                manifest_lines.join("\n") + "\n",
+            )
+            .expect("write manifest");
+            std::fs::write(
+                out_dir.join("tts_metrics.jsonl"),
+                metric_lines.join("\n") + "\n",
+            )
+            .expect("write metrics");
+            println!(
+                "tts {file} lang={lang_code} wall_ms={wall_ms} duration_ms={} samples={}",
+                audio.duration_ms(),
+                audio.len()
+            );
+        }
+        println!(
+            "tts corpus: {} clips written under {}",
+            manifest_lines.len(),
+            out_dir.display()
+        );
     }
 
     #[test]

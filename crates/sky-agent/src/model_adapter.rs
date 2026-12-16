@@ -49,9 +49,13 @@ impl AgentModel for ChatModelAdapter {
             .max_tokens(max_tokens)
             .stream(true)
             .timeout(self.timeout);
-        // LFM3-VL uses its native grounding JSON template; generic json_schema
-        // grammar yields out-of-range coordinates on that family.
-        let supports_schema = !self.model.model_name().to_lowercase().contains("lfm");
+        // LFM3-VL uses its native grounding JSON array template for pointing;
+        // generic json_schema grammar yields out-of-range coordinates for that
+        // point array. Object action schemas still use constrained decoding.
+        let is_lfm = self.model.model_name().to_lowercase().contains("lfm");
+        let is_point_schema =
+            schema.is_some_and(|s| s.get("type").and_then(Value::as_str) == Some("array"));
+        let supports_schema = !(is_lfm && is_point_schema);
         if let Some(schema) = schema {
             if supports_schema {
                 req = req.response_format(ResponseFormat::json_schema("sky_reply", schema.clone()));
@@ -118,6 +122,26 @@ mod tests {
             .unwrap();
         assert_eq!(out, "[10, 20]");
         assert!(fake.requests()[1].response_format.is_none());
+
+        // Object action schema for LFM still uses constrained decoding.
+        fake.push_reply(FakeReply::text(
+            "{\"answer\":\"ok\",\"steps\":[{\"action\":\"wait\",\"seconds\":0}]}",
+        ));
+        let action_schema = sky_core::action_json_schema();
+        let _ = adapter
+            .complete(
+                "system",
+                "click",
+                Some(&frame),
+                Some(&action_schema),
+                700,
+                &|| false,
+            )
+            .unwrap();
+        assert!(matches!(
+            fake.requests()[2].response_format,
+            Some(ResponseFormat::JsonSchema { .. })
+        ));
     }
 
     #[test]

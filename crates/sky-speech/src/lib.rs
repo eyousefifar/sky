@@ -9,6 +9,7 @@ mod base64;
 mod process;
 
 pub mod asr;
+pub mod asr_jsonl;
 pub mod audio;
 pub mod config;
 pub mod endpointer;
@@ -28,14 +29,15 @@ pub use asr::{
     parse_whisper_stdout, AsrCall, AsrEngine, AsrOptions, AsrResult, FakeAsr, FakeGate, HttpAsr,
     WhisperCliAsr,
 };
+pub use asr_jsonl::{JsonLinesAsr, JsonLinesAsrConfig};
 pub use audio::{
     resample_linear, AudioCapture, CpalCapture, CpalPlayback, FakeCapture, FakePlayback, Playback,
 };
 pub use config::{
     AsrEngineConfig, SpeechEngines, SpeechEnginesConfig, TtsEngineConfig, DEFAULT_HTTP_TIMEOUT_MS,
-    DEFAULT_WHISPER_TIMEOUT_MS, ENV_ASR_ENGINE, ENV_ASR_MODEL, ENV_ASR_TIMEOUT_MS, ENV_ASR_URL,
-    ENV_TTS_EN_PREFIX, ENV_TTS_FA_PREFIX, ENV_WHISPER_ARGS, ENV_WHISPER_MODEL, ENV_WHISPER_PROGRAM,
-    ENV_WHISPER_TIMEOUT_MS,
+    DEFAULT_WHISPER_TIMEOUT_MS, ENV_ASR_ARGS, ENV_ASR_CWD, ENV_ASR_ENGINE, ENV_ASR_MODEL,
+    ENV_ASR_PROGRAM, ENV_ASR_TIMEOUT_MS, ENV_ASR_URL, ENV_TTS_EN_PREFIX, ENV_TTS_FA_PREFIX,
+    ENV_WHISPER_ARGS, ENV_WHISPER_MODEL, ENV_WHISPER_PROGRAM, ENV_WHISPER_TIMEOUT_MS,
 };
 pub use endpointer::{
     EndpointEvent, Endpointer, EndpointerConfig, EnergyVad, UtteranceEnd, Vad,

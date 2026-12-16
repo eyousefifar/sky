@@ -13,6 +13,7 @@ sky-core = { path = "../sky-core" }
 sky-platform = { path = "../sky-platform" }
 sky-model = { path = "../sky-model" }
 sky-agent = { path = "../sky-agent" }
+sky-speech = { path = "../sky-speech" }
 futures = "0.3"
 serde.workspace = true
 serde_json.workspace = true
@@ -22,6 +23,7 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] 
 
 [dev-dependencies]
 tempfile.workspace = true
+sha2.workspace = true
 
 [features]
 test-support = ["gpui/test-support"]

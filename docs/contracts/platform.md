@@ -9,8 +9,9 @@ truth for signatures is `crates/sky-platform/src/{geometry,controls,traits,ipc,t
   to the **primary display** (`DisplayGeometry { x,y,width,height,scale,name }`; logical
   size `width×height`, physical `round(width*scale)×round(height*scale)`).
 - `norm_to_logical`, `logical_to_norm`, `norm_to_physical`, `physical_to_norm`,
-  `norm_to_os`/`os_to_norm` (macOS bottom-left origin option), `rect_to_norm`; outputs
-  clamped to 0..1000; scale ≤0 treated as 1.0; round-trip error ≤1 px on test grids.
+  `norm_to_os`/`os_to_norm` (bottom-left origin option; macOS Quartz/CGEvent/AX use
+  top-left y-down → `false`), `rect_to_norm`; outputs clamped to 0..1000; scale ≤0 treated
+  as 1.0; round-trip error ≤1 px on test grids.
 - v1 is primary display only; multi-monitor/HDR/fractional-scale edge cases are non-goals.
 
 ## R-PLAT-2 `PlatformDriver` trait
@@ -40,10 +41,19 @@ never silently pretend. On Wayland when usable portals are detected, selection p
 (session/consent/request-close lifecycle, pointer/button/scroll/chord/keysym mapping),
 X11/XWayland fallback for geometry/active-window/open-app where needed. X11/XWayland
 driver remains (`x11rb` RandR primary monitor, X11 capture, XTEST input, EWMH window info,
-xdotool typing, allowlisted launchers). PipeWire ScreenCast frame streaming is not
-implemented yet (only Screenshot capture + optional ScreenCast metadata); persistent
-restore tokens/live consent capture+input smoke remain open. macOS native backend is
-still a skeleton (`docs/open-questions.md` OQ-PLAT-3).
+xdotool typing, allowlisted launchers). Portal restore tokens persist at
+`${XDG_CACHE_HOME:-$HOME/.cache}/sky/portal-restore-token` (`0600`, atomic write, symlink-
+safe, validated; `persist_mode=2` requested); portal Screenshot source files are deleted
+after internal read; portal close/request timeouts bounded and Drop cleans session. PipeWire
+ScreenCast frame streaming is not implemented yet (only Screenshot capture + optional
+ScreenCast metadata); live consent capture/input smoke remains open. macOS native backend
+is implemented behind `cfg(target_os="macos")` (ScreenCaptureKit `SCScreenshotManager` on
+macOS 14+ with CoreGraphics fallback, CGEvent input/chords/Unicode, allowlisted
+`/usr/bin/open`, NSWorkspace/CGWindowList active window, bounded AXUIElement control
+map/hit-test/redaction, TCC preflight/AV mic status). Quartz/CGEvent/AX use top-left
+y-down coordinates (`norm_to_os(..., false)`). It is cross-target compile-checked
+(`aarch64-apple-darwin`/`x86_64-apple-darwin`) but not linked or live-smoked on macOS
+hardware yet (`docs/open-questions.md` OQ-PLAT-3).
 
 ## R-PLAT-3 Control map & redaction
 
@@ -54,7 +64,8 @@ Linux AT-SPI tree reading is implemented via accessibility D-Bus (`zbus`; discov
 allowlisted roles, bounds clamped/redacted via `ControlMap::from_snapshot`, graceful `None`
 on failure/timeout). Focused app/window fallback via AT-SPI active/focused state helps when
 X11 EWMH has no active window. Known limits: toolkits with accessibility disabled expose
-no tree; multi-monitor primary-geometry mismatch can filter controls.
+no tree; Wayland-native GTK reports window-local extents `(0,0)` (X11/XWayland GTK reports
+screen-global extents); multi-monitor primary-geometry mismatch can filter controls.
 
 Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch (only
 these are kept). `from_snapshot` caps input at `MAX_SNAPSHOT_CONTROLS=128`, drops empty
@@ -99,10 +110,10 @@ current app status in `STATE.md`). No secrets/pixels in probe/log output.
 | UI | GPUI Wayland/X11 (local sysroot workaround for missing dev libs) | GPUI X11 | GPUI Metal |
 | Overlay | GPUI transparent layer-shell/popup; click-through input region | transparent X11/focusable-off | borderless transparent, ignores mouse |
 | Hotkey | user compositor shortcut → `sky --toggle` (no GlobalShortcuts portal on COSMIC); in-app PTT | global-hotkey/X11 target + IPC | global hotkey + IPC target |
-| Capture | `linux-portal` Screenshot portal + X11/XWayland fallback; live consent smoke pending; PipeWire ScreenCast frames target | X11 working | ScreenCaptureKit target |
-| Input | `linux-portal` RemoteDesktop portal + X11/XWayland fallback (both implemented; live consent/injection smoke pending) | XTest/xdotool | CGEvent target |
-| Control map | AT-SPI tree reader active via zbus; toolkit/multi-monitor limits | AT-SPI active | AXUIElement target |
-| Active window | X11 EWMH with AT-SPI focused-window fallback | X11 EWMH | NSWorkspace/CGWindowList target |
+| Capture | `linux-portal` Screenshot portal + X11/XWayland fallback; live consent smoke pending; PipeWire ScreenCast frames target | X11 working | ScreenCaptureKit `SCScreenshotManager` (macOS 14+) + CoreGraphics fallback (compile-checked; live Mac smoke pending) |
+| Input | `linux-portal` RemoteDesktop portal + X11/XWayland fallback (both implemented; live consent/injection smoke pending) | XTest/xdotool | CGEvent (compile-checked; live Mac smoke pending) |
+| Control map | AT-SPI tree reader active via zbus; toolkit/multi-monitor limits | AT-SPI active | AXUIElement bounded/hit-tested/redacted (compile-checked; live Mac smoke pending) |
+| Active window | X11 EWMH with AT-SPI focused-window fallback | X11 EWMH | NSWorkspace/CGWindowList (compile-checked; live Mac smoke pending) |
 | Audio | cpal (PipeWire/Pulse/ALSA); app wiring pending S3 | same | CoreAudio |
 
 Permissions are reported honestly; never return a fabricated success frame/action.

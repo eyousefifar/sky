@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sky-core",
+    "crates/sky-platform",
+    "crates/sky-model",
+    "crates/sky-speech",
+    "crates/sky-agent",
+    "crates/sky-eval",
+    "crates/sky-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+regex = "1"
+tempfile = "3"
+sha2 = "0.10"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+x11rb = { version = "0.13", features = ["xtest", "randr", "image", "allow-unsafe-code"] }
+hound = "3.5"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

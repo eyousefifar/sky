@@ -1,0 +1,20 @@
+{"clip": "eval/speech/en_00.wav", "transcript": "scroll down", "command": "scroll down", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_01.wav", "transcript": "scroll up", "command": "scroll up", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_02.wav", "transcript": "new tab", "command": "new tab", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_03.wav", "transcript": "open calculator", "command": "open calculator", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_04.wav", "transcript": "click", "command": "click", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_05.wav", "transcript": "type Hello", "command": "type Hello", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_06.wav", "transcript": "label Hello", "command": "label Hello", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_07.wav", "transcript": "screenshot", "command": "screenshot", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_08.wav", "transcript": "copy selection", "command": "copy selection", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/en_09.wav", "transcript": "paste", "command": "paste", "language": "en", "expected_route": "fast"}
+{"clip": "eval/speech/fa_00.wav", "transcript": "به پایین برو", "command": "به پایین برو", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_01.wav", "transcript": "به بالا برو", "command": "به بالا برو", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_02.wav", "transcript": "تب جدید باز کن", "command": "تب جدید باز کن", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_03.wav", "transcript": "ماشین حساب را باز کن", "command": "ماشین حساب را باز کن", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_04.wav", "transcript": "کلیک کن", "command": "کلیک کن", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_05.wav", "transcript": "کپی کن", "command": "کپی کن", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_06.wav", "transcript": "بچسبان", "command": "بچسبان", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_07.wav", "transcript": "اسکرین شات", "command": "اسکرین شات", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_08.wav", "transcript": "تایپ کن سلام", "command": "تایپ کن سلام", "language": "fa", "expected_route": "fast"}
+{"clip": "eval/speech/fa_09.wav", "transcript": "نوار آدرس", "command": "نوار آدرس", "language": "fa", "expected_route": "fast"}

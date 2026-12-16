@@ -1,0 +1,28 @@
+{"text": "به پایین برو", "expected": {"action": "scroll", "dy": 600}}
+{"text": "به بالا برو", "expected": {"action": "scroll", "dy": -600}}
+{"text": "به پایین برو ۳۰۰", "expected": {"action": "scroll", "dy": 300}}
+{"text": "پایین اسکرول کن", "expected": {"action": "scroll", "dy": 600}}
+{"text": "تب جدید باز کن", "expected": {"action": "press", "text": "primary+t"}}
+{"text": "تب بعدی", "expected": {"action": "press", "text": "ctrl+tab"}}
+{"text": "تب قبلی", "expected": {"action": "press", "text": "ctrl+shift+tab"}}
+{"text": "نوار آدرس", "expected": {"action": "press", "text": "primary+l"}}
+{"text": "بزرگنمایی کن", "expected": {"action": "press", "text": "primary+="}}
+{"text": "کوچک‌نمایی کن", "expected": {"action": "press", "text": "primary+-"}}
+{"text": "کپی کن", "expected": {"action": "press", "text": "primary+c"}}
+{"text": "بچسبان", "expected": {"action": "press", "text": "primary+v"}}
+{"text": "ماشین حساب را باز کن", "expected": {"action": "open", "text": "calculator"}}
+{"text": "مرورگر را باز کن", "expected": {"action": "open", "text": "browser"}}
+{"text": "فایل‌ها را باز کن", "expected": {"action": "open", "text": "files"}}
+{"text": "دانلودها را باز کن", "expected": {"action": "open", "text": "downloads"}}
+{"text": "تنظیمات را باز کن", "expected": {"action": "open", "text": "settings"}}
+{"text": "کلیک کن", "expected": {"action": "click"}}
+{"text": "دوبار کلیک کن", "expected": {"action": "double_click"}}
+{"text": "راست کلیک کن", "expected": {"action": "right_click"}}
+{"text": "اسکرین شات", "expected": {"action": "copy_region", "x": 0, "y": 0, "w": 1000, "h": 1000}}
+{"text": "تایپ کن سلام", "expected": {"action": "type", "text": "سلام"}}
+{"text": "بنویس hello world", "expected": {"action": "type", "text": "hello world"}}
+{"text": "برچسب درود", "expected": {"action": "label", "text": "درود", "x": 500, "y": 400}}
+{"text": "لطفا به پایین برو", "expected": {"action": "scroll", "dy": 600}}
+{"text": "به ذخیره اشاره کن", "expected": {"route": "point"}}
+{"text": "روی صفحه چه می‌بینی؟", "expected": {"route": "ask_act"}}
+{"text": "سلام", "expected": {"route": "chat"}}

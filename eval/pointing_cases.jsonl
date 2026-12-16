@@ -1,0 +1,7 @@
+{"screen": "permissions", "image": "upstream-opensky/docs/benchmarks/screenshots/permissions.png", "target": "Start listening button", "box_px": [644, 1039, 884, 1115], "image_size": [960, 1190]}
+{"screen": "connect", "image": "upstream-opensky/docs/benchmarks/screenshots/connect.png", "target": "Permissions tab", "box_px": [348, 196, 613, 262], "image_size": [960, 1182]}
+{"screen": "preferences", "image": "upstream-opensky/docs/benchmarks/screenshots/preferences.png", "target": "Slower mouse movement checkbox", "box_px": [844, 664, 877, 697], "image_size": [960, 1070]}
+{"screen": "gemini", "image": "upstream-opensky/docs/benchmarks/screenshots/gemini.png", "target": "Get a key link", "box_px": [750, 463, 884, 490], "image_size": [960, 1092]}
+{"screen": "openrouter", "image": "upstream-opensky/docs/benchmarks/screenshots/openrouter.png", "target": "Skip for now button", "box_px": [100, 922, 275, 957], "image_size": [960, 1052]}
+{"screen": "command", "image": "upstream-opensky/docs/benchmarks/screenshots/command.png", "target": "Settings sliders icon", "box_px": [768, 67, 800, 98], "image_size": [960, 232]}
+{"screen": "listening", "image": "upstream-opensky/docs/benchmarks/screenshots/listening.png", "target": "Stop button with the square icon", "box_px": [750, 49, 818, 116], "image_size": [960, 334]}

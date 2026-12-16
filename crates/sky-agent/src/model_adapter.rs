@@ -1,0 +1,117 @@
+//! Bridge from `sky-model`'s low-level `ChatModel` to the agent's
+//! `AgentModel` boundary. Keeps prompt construction in `sky-agent` and HTTP /
+//! sidecar concerns in `sky-model`.
+
+use crate::agent::AgentModel;
+use serde_json::Value;
+use sky_core::SkyError;
+use sky_model::{ChatMessage, ChatModel, ChatRequest, ResponseFormat};
+use sky_platform::Frame;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub struct ChatModelAdapter {
+    model: Arc<dyn ChatModel>,
+    timeout: Duration,
+}
+
+impl ChatModelAdapter {
+    pub fn new(model: Arc<dyn ChatModel>) -> Self {
+        Self {
+            model,
+            timeout: Duration::from_secs(120),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
+impl AgentModel for ChatModelAdapter {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        image: Option<&Frame>,
+        schema: Option<&Value>,
+        max_tokens: u32,
+        cancel: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<String, SkyError> {
+        let mut messages = vec![ChatMessage::system(system)];
+        if let Some(frame) = image {
+            messages.push(ChatMessage::user_with_image(user, frame.base64_data_url()));
+        } else {
+            messages.push(ChatMessage::user(user));
+        }
+        let mut req = ChatRequest::new(messages)
+            .max_tokens(max_tokens)
+            .stream(true)
+            .timeout(self.timeout);
+        // LFM3-VL uses its native grounding JSON template; generic json_schema
+        // grammar yields out-of-range coordinates on that family.
+        let supports_schema = !self.model.model_name().to_lowercase().contains("lfm");
+        if let Some(schema) = schema {
+            if supports_schema {
+                req = req.response_format(ResponseFormat::json_schema("sky_reply", schema.clone()));
+            }
+        }
+        let response = self.model.chat(&req, cancel, &mut |_| {})?;
+        Ok(response.text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sky_model::{FakeChatModel, FakeReply};
+    use sky_platform::Frame;
+
+    #[test]
+    fn adapter_sends_image_data_url_schema_and_returns_text() {
+        let fake = Arc::new(FakeChatModel::new(vec![FakeReply::text("[10, 20]")]));
+        let adapter = ChatModelAdapter::new(fake.clone());
+        let frame = Frame::solid(2, 2, [1, 2, 3, 255]);
+        let schema = serde_json::json!({"type": "array"});
+        let out = adapter
+            .complete("system", "point", Some(&frame), Some(&schema), 80, &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(out, "[10, 20]");
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].max_tokens, 80);
+        assert!(reqs[0].stream);
+        assert_eq!(reqs[0].temperature, 0.0);
+        assert!(!reqs[0].enable_thinking);
+        assert!(matches!(
+            reqs[0].response_format,
+            Some(ResponseFormat::JsonSchema { .. })
+        ));
+        let image = reqs[0].messages[1]
+            .content
+            .iter()
+            .find_map(|p| match p {
+                sky_model::ContentPart::ImageUrl { image_url } => Some(image_url.url.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(image.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn adapter_propagates_errors_and_cancellation() {
+        let fake = Arc::new(FakeChatModel::new(vec![FakeReply::error("offline")]));
+        let adapter = ChatModelAdapter::new(fake);
+        let err = adapter
+            .complete("s", "u", None, None, 10, &|| false)
+            .unwrap_err();
+        assert!(matches!(err, SkyError::Backend(_)));
+        let err = adapter
+            .complete("s", "u", None, None, 10, &|| true)
+            .unwrap_err();
+        assert!(matches!(err, SkyError::Cancelled));
+    }
+}

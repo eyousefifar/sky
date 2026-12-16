@@ -1,0 +1,101 @@
+# Contract: platform (`sky-platform`)
+
+Normative geometry, driver, control-map, takeover, IPC, and permission rules. Source of
+truth for signatures is `crates/sky-platform/src/{geometry,controls,traits,ipc,takeover,linux,macos}.rs`.
+
+## R-PLAT-1 Coordinates & display geometry
+
+- All model/action/control coordinates use `0..=1000` per axis, origin top-left, relative
+  to the **primary display** (`DisplayGeometry { x,y,width,height,scale,name }`; logical
+  size `width×height`, physical `round(width*scale)×round(height*scale)`).
+- `norm_to_logical`, `logical_to_norm`, `norm_to_physical`, `physical_to_norm`,
+  `norm_to_os`/`os_to_norm` (macOS bottom-left origin option), `rect_to_norm`; outputs
+  clamped to 0..1000; scale ≤0 treated as 1.0; round-trip error ≤1 px on test grids.
+- v1 is primary display only; multi-monitor/HDR/fractional-scale edge cases are non-goals.
+
+## R-PLAT-2 `PlatformDriver` trait
+
+One driver boundary for capture/input/accessibility (`Send + Sync`):
+`name() -> &'static str`, `display_info() -> Result<DisplayGeometry, SkyError>`,
+`capture_screen() -> Result<Frame, SkyError>`, `pointer_position() -> Result<(f32,f32), SkyError>`
+(normalized), `move_pointer(nx,ny)`, `click(ClickKind, Option<(f32,f32)>)`, `scroll(dy: i64)`,
+`press(chord: &str)`, `type_text(text: &str)`, `open_app(app: &str)` (allowlist only),
+`active_window() -> Result<Option<WindowInfo>, SkyError>`,
+`control_map() -> Result<Option<ControlMap>, SkyError>`, `permissions() -> Permissions`.
+Defaults: `active_window_bounds()` normalized rect; `poll_takeover(&mut PointerWatcher, now_ms)`;
+`watch_takeover(mode) -> PointerWatcher`; `record_screen(seconds)` and
+`copy_image(region)` return explicit `Unavailable` unless implemented.
+
+`Frame { width, height, format: Png|Jpeg, bytes, hash: [u8;32] }`:
+`from_encoded` hashes bytes (SHA-256), `from_rgba` PNG-encodes, `solid` fixture,
+`hash_hex`, `mime`, `base64_data_url`, `decode_rgb`, `downscale_jpeg(max_edge, quality 1..=100)`.
+Pixels are never logged. `ClickKind = Left|Double|Right`.
+`WindowInfo { app, title, bounds: Option<RectPx> }`; `Permissions { screen_capture,
+input_control, microphone, accessibility }` each `Granted|Denied|Unknown|NotRequired`.
+
+`detect()` returns the best available driver or `UnavailableDriver` with explicit reason;
+never silently pretend. Linux current implementation: X11/XWayland (`x11rb` RandR primary
+monitor, X11 capture, XTEST input, EWMH window info, xdotool typing, allowlisted launchers).
+COSMIC portal/AT-SPI and macOS native backends are targeted slices (see `ROADMAP.md`,
+`docs/open-questions.md`).
+
+## R-PLAT-3 Control map & redaction
+
+`RawControl { id, role, name, x, y, width, height }` → `ControlSnapshot { app, window,
+controls }` → `ControlMap { app, window, controls: Vec<Control> }`.
+Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch (only
+these are kept). `from_snapshot` caps input at `MAX_SNAPSHOT_CONTROLS=128`, drops empty
+id/window, invalid/non-finite bounds, controls <3 px or outside display bounds; redacts
+labels via `clean_name` (`MAX_NAME_CHARS=96`): reject control/format chars, secrets
+(`sk-`, `ghp_/gho_/ghu_/ghs_/ghr_`, `xox[baprs]-`, `bearer`, `otp`), emails/URLs/
+`www.`, password/passcode/secret/token/api key/verification code patterns, long tokens
+(26+ chars), 6+ digit runs; collapse whitespace; empty label drops control. Bounds normalized
+to center `(x,y)` + `left,top,w,h`. `hints()` emits at most `MAX_HINTS=48` rows
+`[role, label, center_x, center_y]` labeled untrusted screen data. `hit(x,y)` unique
+control or `None` if overlapping; `find_label(PointTarget)` exact/normalized local match.
+Local control-map label matches may reposition a point marker only — never click.
+
+## R-PLAT-4 Takeover thresholds
+
+Pointer profiles (`PointerMode`):
+- Sensitive: action limit 5 px, wait limit 6 px (default in app/agent settings).
+- Standard: 10 px action / 10 px wait.
+- Controller: 16 px action / 16 px wait + slow-drift allowance up to 25 px/s anchored from
+  origin, hard cap 64 px.
+
+`moved_during_action(mode, expected, current)` > action limit; `PointerWatcher::sample`
+returns true on takeover; wait limit is `max(profile.wait_limit, 6)` px. Monitoring must
+cover model waits and actions per `A-TAKEOVER`; key/focus detection where platform allows.
+On takeover bump session epoch and stop; bar overlap hide/restore is host-owned.
+Known gap: current agent monitors pointer during AskAct model waits only (see `STATE.md`).
+
+## R-PLAT-5 Host IPC & CLI
+
+Unix domain socket path `${XDG_RUNTIME_DIR:-/tmp}/sky.sock` (UID fallback if unset).
+Line protocol request: one command `toggle|show|hide|stop|quit|ping`, response
+`pong`/`ok` or error text. `IpcServer::bind` refuses to steal a live server path, removes a
+stale socket, accept loop on a background thread; client uses timeout. CLI:
+`sky` (if running, toggle; else start), `sky --toggle|--show|--hide|--stop|--quit|--ping`,
+`sky --probe` prints JSON capability report, `sky --download <model>` (target CLI wiring;
+current app status in `STATE.md`). No secrets/pixels in probe/log output.
+
+## R-PLAT-6 Platform behavior matrix
+
+| Layer | Linux COSMIC/Wayland (current) | Linux X11 fallback | macOS (target) |
+|---|---|---|---|
+| UI | GPUI Wayland/X11 (local sysroot workaround for missing dev libs) | GPUI X11 | GPUI Metal |
+| Overlay | GPUI transparent layer-shell/popup; click-through input region | transparent X11/focusable-off | borderless transparent, ignores mouse |
+| Hotkey | user compositor shortcut → `sky --toggle` (no GlobalShortcuts portal on COSMIC); in-app PTT | global-hotkey/X11 target + IPC | global hotkey + IPC target |
+| Capture | X11/XWayland working; portal ScreenCast target | X11 working | ScreenCaptureKit target |
+| Input | XTest/xdotool working; portal RemoteDesktop target | XTest/xdotool | CGEvent target |
+| Control map | currently `None`; AT-SPI target | AT-SPI target | AXUIElement target |
+| Audio | cpal (PipeWire/Pulse/ALSA) | same | CoreAudio |
+
+Permissions are reported honestly; never return a fabricated success frame/action.
+
+## R-PLAT-7 Probe contract
+
+`sky --probe` / `sky-probe` JSON reports session type, desktop, `WAYLAND_DISPLAY`,
+`DISPLAY`, detected driver, display geometry, input/portal availability, AT-SPI bus state,
+tools found, permissions, and notes. Output is safe to commit/log (no pixels, typed text,
+credentials).

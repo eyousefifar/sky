@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=sky
+Comment=Private local desktop copilot
+Exec=sky
+Icon=sky
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=false

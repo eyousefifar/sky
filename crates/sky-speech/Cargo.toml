@@ -1,0 +1,16 @@
+[package]
+name = "sky-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sky-core = { path = "../sky-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hound.workspace = true
+cpal = "0.15"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,476 @@
+{
+  "captures_only_for_screenshot": true,
+  "dispatch_ms_stats": {
+    "count": 20,
+    "max": 260.0,
+    "mean": 260.0,
+    "min": 260.0,
+    "p50": 260.0,
+    "p95": 260.0
+  },
+  "en_passed": 10,
+  "en_total": 10,
+  "fa_passed": 10,
+  "fa_total": 10,
+  "kind": "voice_fast_path",
+  "meta": {
+    "engine": "FakeAsr(reference transcripts, simulated 120ms latency)",
+    "note": "synthetic clip replay through real endpointer+early-ASR pipeline; not a real ASR accuracy measurement"
+  },
+  "ok": true,
+  "results": [
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_00.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": 600
+        }
+      ],
+      "expected_action": {
+        "action": "scroll",
+        "dy": 600
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "scroll down",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_01.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": -600
+        }
+      ],
+      "expected_action": {
+        "action": "scroll",
+        "dy": -600
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "scroll up",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_02.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+t"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+t"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "new tab",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_03.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "open",
+          "text": "calculator"
+        }
+      ],
+      "expected_action": {
+        "action": "open",
+        "text": "calculator"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "open calculator",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_04.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "click"
+        }
+      ],
+      "expected_action": {
+        "action": "click"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "click",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_05.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "type",
+          "text": "Hello"
+        }
+      ],
+      "expected_action": {
+        "action": "type",
+        "text": "Hello"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "type Hello",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_06.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "label",
+          "text": "Hello",
+          "x": 500,
+          "y": 400
+        }
+      ],
+      "expected_action": {
+        "action": "label",
+        "text": "Hello",
+        "x": 500,
+        "y": 400
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "label Hello",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 1,
+      "clip": "eval/speech/en_07.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "copy_region",
+          "h": 1000,
+          "w": 1000,
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "expected_action": {
+        "action": "copy_region",
+        "h": 1000,
+        "w": 1000,
+        "x": 0,
+        "y": 0
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "screenshot",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_08.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+c"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+c"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "copy selection",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/en_09.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+v"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+v"
+      },
+      "language": "en",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "paste",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_00.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": 600
+        }
+      ],
+      "expected_action": {
+        "action": "scroll",
+        "dy": 600
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "به پایین برو",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_01.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "scroll",
+          "dy": -600
+        }
+      ],
+      "expected_action": {
+        "action": "scroll",
+        "dy": -600
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "به بالا برو",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_02.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+t"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+t"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "تب جدید باز کن",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_03.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "open",
+          "text": "calculator"
+        }
+      ],
+      "expected_action": {
+        "action": "open",
+        "text": "calculator"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "ماشین حساب را باز کن",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_04.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "click"
+        }
+      ],
+      "expected_action": {
+        "action": "click"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "کلیک کن",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_05.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+c"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+c"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "کپی کن",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_06.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+v"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+v"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "بچسبان",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 1,
+      "clip": "eval/speech/fa_07.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "copy_region",
+          "h": 1000,
+          "w": 1000,
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "expected_action": {
+        "action": "copy_region",
+        "h": 1000,
+        "w": 1000,
+        "x": 0,
+        "y": 0
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "اسکرین شات",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_08.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "type",
+          "text": "سلام"
+        }
+      ],
+      "expected_action": {
+        "action": "type",
+        "text": "سلام"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "تایپ کن سلام",
+      "used_early": true
+    },
+    {
+      "blocks_to_endpoint": 38,
+      "captures": 0,
+      "clip": "eval/speech/fa_09.wav",
+      "dispatch_ms": 260.0,
+      "error": null,
+      "executed_actions": [
+        {
+          "action": "press",
+          "text": "primary+l"
+        }
+      ],
+      "expected_action": {
+        "action": "press",
+        "text": "primary+l"
+      },
+      "language": "fa",
+      "model_calls": 0,
+      "ok": true,
+      "transcript": "نوار آدرس",
+      "used_early": true
+    }
+  ],
+  "zero_model_calls": true
+}

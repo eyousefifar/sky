@@ -1,0 +1,107 @@
+{
+  "kind": "pointing",
+  "max_edge": 640,
+  "meta": {
+    "date": "2026-12-16T10:52:35+0330",
+    "machine": "",
+    "session": "COSMIC",
+    "sky_eval_version": "0.1.0"
+  },
+  "model": "qwen3.5-4b",
+  "ok": false,
+  "run": {
+    "hits": 1,
+    "image_edge": 640,
+    "median_ms": 799.0112634999999,
+    "model": "qwen3.5-4b",
+    "results": [
+      {
+        "error": null,
+        "hit": true,
+        "ms": 803.085934,
+        "point": [
+          856.0,
+          936.0
+        ],
+        "screen": "permissions",
+        "target": "Start listening button"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 804.989784,
+        "point": [
+          496.0,
+          153.0
+        ],
+        "screen": "connect",
+        "target": "Permissions tab"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 799.399923,
+        "point": [
+          868.0,
+          683.0
+        ],
+        "screen": "preferences",
+        "target": "Slower mouse movement checkbox"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 809.885318,
+        "point": [
+          783.0,
+          411.0
+        ],
+        "screen": "gemini",
+        "target": "Get a key link"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 798.6226039999999,
+        "point": [
+          138.0,
+          911.0
+        ],
+        "screen": "openrouter",
+        "target": "Skip for now button"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 387.884671,
+        "point": [
+          756.0,
+          280.0
+        ],
+        "screen": "command",
+        "target": "Settings sliders icon"
+      },
+      {
+        "error": null,
+        "hit": false,
+        "ms": 431.061789,
+        "point": [
+          626.0,
+          242.0
+        ],
+        "screen": "listening",
+        "target": "Stop button with the square icon"
+      }
+    ],
+    "stats": {
+      "count": 6,
+      "max": 809.885318,
+      "mean": 671.9740148333333,
+      "min": 387.884671,
+      "p50": 799.0112634999999,
+      "p95": 809.885318
+    },
+    "total": 7
+  },
+  "server_url": "http://127.0.0.1:8099/v1"
+}

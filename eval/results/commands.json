@@ -1,0 +1,831 @@
+{
+  "fast_path_agent": [
+    {
+      "failures": [],
+      "file": "./eval/commands_en.jsonl",
+      "passed": 30,
+      "total": 30
+    },
+    {
+      "failures": [],
+      "file": "./eval/commands_fa.jsonl",
+      "passed": 25,
+      "total": 25
+    }
+  ],
+  "kind": "commands",
+  "meta": {
+    "date": "2026-12-16T11:19:39+0330",
+    "machine": "",
+    "session": "COSMIC",
+    "sky_eval_version": "0.1.0"
+  },
+  "ok": true,
+  "parser": [
+    {
+      "file": "./eval/commands_en.jsonl",
+      "passed": 33,
+      "results": [
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll down"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": -600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": -600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll up"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 400
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 400
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll down 400"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": -1200
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": -1200
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll up 1200"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 200
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 200
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll down a bit"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "scroll down more"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+t"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+t"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "new tab"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "ctrl+tab"
+          },
+          "expected": {
+            "action": "press",
+            "text": "ctrl+tab"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "next tab"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "ctrl+shift+tab"
+          },
+          "expected": {
+            "action": "press",
+            "text": "ctrl+shift+tab"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "previous tab"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+3"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+3"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "switch to tab 3"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+l"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+l"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "address bar"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+f"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+f"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "find on page"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+="
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+="
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "zoom in"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+-"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+-"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "zoom out"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+a"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+a"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "select all"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+c"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+c"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "copy selection"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+v"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+v"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "paste"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "calculator"
+          },
+          "expected": {
+            "action": "open",
+            "text": "calculator"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "open calculator"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "downloads"
+          },
+          "expected": {
+            "action": "open",
+            "text": "downloads"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "open my downloads folder"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "browser"
+          },
+          "expected": {
+            "action": "open",
+            "text": "browser"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "open browser"
+        },
+        {
+          "actual": {
+            "action": "type",
+            "text": "Hello, world!"
+          },
+          "expected": {
+            "action": "type",
+            "text": "Hello, world!"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "type Hello, world!"
+        },
+        {
+          "actual": {
+            "action": "label",
+            "text": "Hello",
+            "x": 500,
+            "y": 400
+          },
+          "expected": {
+            "action": "label",
+            "text": "Hello",
+            "x": 500,
+            "y": 400
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "label Hello"
+        },
+        {
+          "actual": {
+            "action": "click"
+          },
+          "expected": {
+            "action": "click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "click"
+        },
+        {
+          "actual": {
+            "action": "double_click"
+          },
+          "expected": {
+            "action": "double_click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "double-click"
+        },
+        {
+          "actual": {
+            "action": "right_click"
+          },
+          "expected": {
+            "action": "right_click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "right click"
+        },
+        {
+          "actual": {
+            "action": "copy_region",
+            "h": 1000,
+            "w": 1000,
+            "x": 0,
+            "y": 0
+          },
+          "expected": {
+            "action": "copy_region",
+            "h": 1000,
+            "w": 1000,
+            "x": 0,
+            "y": 0
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "screenshot"
+        },
+        {
+          "actual": {
+            "action": "record",
+            "seconds": 3
+          },
+          "expected": {
+            "action": "record",
+            "seconds": 3
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "record 3 seconds"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "ctrl+shift+s"
+          },
+          "expected": {
+            "action": "press",
+            "text": "ctrl+shift+s"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "press Ctrl+Shift+S"
+        },
+        {
+          "actual": {
+            "action": "wait",
+            "seconds": 1.5
+          },
+          "expected": {
+            "action": "wait",
+            "seconds": 1.5
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "wait 1.5"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "hey sky, can you scroll down please?"
+        },
+        {
+          "actual": {
+            "label": "Save button",
+            "route": "point"
+          },
+          "expected": {
+            "route": "point"
+          },
+          "ok": true,
+          "route": "point",
+          "text": "point to the Save button"
+        },
+        {
+          "actual": {
+            "route": "ask_act"
+          },
+          "expected": {
+            "route": "ask_act"
+          },
+          "ok": true,
+          "route": "ask_act",
+          "text": "what is on my screen?"
+        },
+        {
+          "actual": {
+            "route": "chat"
+          },
+          "expected": {
+            "route": "chat"
+          },
+          "ok": true,
+          "route": "chat",
+          "text": "hello there"
+        }
+      ],
+      "total": 33
+    },
+    {
+      "file": "./eval/commands_fa.jsonl",
+      "passed": 28,
+      "results": [
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "به پایین برو"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": -600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": -600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "به بالا برو"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 300
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 300
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "به پایین برو ۳۰۰"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "پایین اسکرول کن"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+t"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+t"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "تب جدید باز کن"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "ctrl+tab"
+          },
+          "expected": {
+            "action": "press",
+            "text": "ctrl+tab"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "تب بعدی"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "ctrl+shift+tab"
+          },
+          "expected": {
+            "action": "press",
+            "text": "ctrl+shift+tab"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "تب قبلی"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+l"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+l"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "نوار آدرس"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+="
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+="
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "بزرگنمایی کن"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+-"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+-"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "کوچک‌نمایی کن"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+c"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+c"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "کپی کن"
+        },
+        {
+          "actual": {
+            "action": "press",
+            "text": "primary+v"
+          },
+          "expected": {
+            "action": "press",
+            "text": "primary+v"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "بچسبان"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "calculator"
+          },
+          "expected": {
+            "action": "open",
+            "text": "calculator"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "ماشین حساب را باز کن"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "browser"
+          },
+          "expected": {
+            "action": "open",
+            "text": "browser"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "مرورگر را باز کن"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "files"
+          },
+          "expected": {
+            "action": "open",
+            "text": "files"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "فایل‌ها را باز کن"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "downloads"
+          },
+          "expected": {
+            "action": "open",
+            "text": "downloads"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "دانلودها را باز کن"
+        },
+        {
+          "actual": {
+            "action": "open",
+            "text": "settings"
+          },
+          "expected": {
+            "action": "open",
+            "text": "settings"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "تنظیمات را باز کن"
+        },
+        {
+          "actual": {
+            "action": "click"
+          },
+          "expected": {
+            "action": "click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "کلیک کن"
+        },
+        {
+          "actual": {
+            "action": "double_click"
+          },
+          "expected": {
+            "action": "double_click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "دوبار کلیک کن"
+        },
+        {
+          "actual": {
+            "action": "right_click"
+          },
+          "expected": {
+            "action": "right_click"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "راست کلیک کن"
+        },
+        {
+          "actual": {
+            "action": "copy_region",
+            "h": 1000,
+            "w": 1000,
+            "x": 0,
+            "y": 0
+          },
+          "expected": {
+            "action": "copy_region",
+            "h": 1000,
+            "w": 1000,
+            "x": 0,
+            "y": 0
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "اسکرین شات"
+        },
+        {
+          "actual": {
+            "action": "type",
+            "text": "سلام"
+          },
+          "expected": {
+            "action": "type",
+            "text": "سلام"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "تایپ کن سلام"
+        },
+        {
+          "actual": {
+            "action": "type",
+            "text": "hello world"
+          },
+          "expected": {
+            "action": "type",
+            "text": "hello world"
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "بنویس hello world"
+        },
+        {
+          "actual": {
+            "action": "label",
+            "text": "درود",
+            "x": 500,
+            "y": 400
+          },
+          "expected": {
+            "action": "label",
+            "text": "درود",
+            "x": 500,
+            "y": 400
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "برچسب درود"
+        },
+        {
+          "actual": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "expected": {
+            "action": "scroll",
+            "dy": 600
+          },
+          "ok": true,
+          "route": "fast",
+          "text": "لطفا به پایین برو"
+        },
+        {
+          "actual": {
+            "label": "ذخیره",
+            "route": "point"
+          },
+          "expected": {
+            "route": "point"
+          },
+          "ok": true,
+          "route": "point",
+          "text": "به ذخیره اشاره کن"
+        },
+        {
+          "actual": {
+            "route": "ask_act"
+          },
+          "expected": {
+            "route": "ask_act"
+          },
+          "ok": true,
+          "route": "ask_act",
+          "text": "روی صفحه چه می‌بینی؟"
+        },
+        {
+          "actual": {
+            "route": "chat"
+          },
+          "expected": {
+            "route": "chat"
+          },
+          "ok": true,
+          "route": "chat",
+          "text": "سلام"
+        }
+      ],
+      "total": 28
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{"text": "scroll down", "expected": {"action": "scroll", "dy": 600}}
+{"text": "scroll up", "expected": {"action": "scroll", "dy": -600}}
+{"text": "scroll down 400", "expected": {"action": "scroll", "dy": 400}}
+{"text": "scroll up 1200", "expected": {"action": "scroll", "dy": -1200}}
+{"text": "scroll down a bit", "expected": {"action": "scroll", "dy": 200}}
+{"text": "scroll down more", "expected": {"action": "scroll", "dy": 600}}
+{"text": "new tab", "expected": {"action": "press", "text": "primary+t"}}
+{"text": "next tab", "expected": {"action": "press", "text": "ctrl+tab"}}
+{"text": "previous tab", "expected": {"action": "press", "text": "ctrl+shift+tab"}}
+{"text": "switch to tab 3", "expected": {"action": "press", "text": "primary+3"}}
+{"text": "address bar", "expected": {"action": "press", "text": "primary+l"}}
+{"text": "find on page", "expected": {"action": "press", "text": "primary+f"}}
+{"text": "zoom in", "expected": {"action": "press", "text": "primary+="}}
+{"text": "zoom out", "expected": {"action": "press", "text": "primary+-"}}
+{"text": "select all", "expected": {"action": "press", "text": "primary+a"}}
+{"text": "copy selection", "expected": {"action": "press", "text": "primary+c"}}
+{"text": "paste", "expected": {"action": "press", "text": "primary+v"}}
+{"text": "open calculator", "expected": {"action": "open", "text": "calculator"}}
+{"text": "open my downloads folder", "expected": {"action": "open", "text": "downloads"}}
+{"text": "open browser", "expected": {"action": "open", "text": "browser"}}
+{"text": "type Hello, world!", "expected": {"action": "type", "text": "Hello, world!"}}
+{"text": "label Hello", "expected": {"action": "label", "text": "Hello", "x": 500, "y": 400}}
+{"text": "click", "expected": {"action": "click"}}
+{"text": "double-click", "expected": {"action": "double_click"}}
+{"text": "right click", "expected": {"action": "right_click"}}
+{"text": "screenshot", "expected": {"action": "copy_region", "x": 0, "y": 0, "w": 1000, "h": 1000}}
+{"text": "record 3 seconds", "expected": {"action": "record", "seconds": 3}}
+{"text": "press Ctrl+Shift+S", "expected": {"action": "press", "text": "ctrl+shift+s"}}
+{"text": "wait 1.5", "expected": {"action": "wait", "seconds": 1.5}}
+{"text": "hey sky, can you scroll down please?", "expected": {"action": "scroll", "dy": 600}}
+{"text": "point to the Save button", "expected": {"route": "point"}}
+{"text": "what is on my screen?", "expected": {"route": "ask_act"}}
+{"text": "hello there", "expected": {"route": "chat"}}

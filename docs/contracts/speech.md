@@ -1,0 +1,79 @@
+# Contract: speech (`sky-speech`)
+
+Normative audio, endpointing, ASR/TTS, routing, barge-in, and engine adapter rules. Source:
+`crates/sky-speech/src/{pcm,endpointer,pipeline,asr,tts,queue,audio,http,tts_http,tts_jsonl}.rs`.
+
+## R-SPEECH-1 Audio format
+
+- Capture/ASR: 16 kHz mono int16 PCM; 20 ms blocks = 320 samples (`BLOCK_SAMPLES`,
+  `BLOCK_MS=20`, `BLOCK_SECONDS=0.02`). Float input clamped to [-1,1] → int16; non-finite
+  becomes 0.
+- TTS output: 24 kHz mono int16 (`TTS_SAMPLE_RATE`), resample linearly if needed. WAV
+  helpers for fixtures/tests.
+- `AudioBlock` fixed 320 samples; `PcmAudio { sample_rate, samples }` supports silence/tone/
+  WAV/encode/decode. `AudioCapture` and `Playback` traits with cpal implementations
+  (`CpalCapture`, `CpalPlayback`) and deterministic fakes; start/stop explicit and
+  session-scoped, no background capture.
+
+## R-SPEECH-2 Endpointer (`Endpointer` + `Vad`)
+
+Defaults (`EndpointerConfig::default`, validated):
+`start_loud_blocks=4`, `max_prefix_blocks=14`, `end_quiet_blocks=13` (260 ms),
+`early_quiet_blocks=6`, `max_early_blocks=150` (≤3 s), `max_early_attempts=2`,
+`max_utterance_blocks=1500` (~30 s). `Vad::is_speech(&mut block)` default `EnergyVad`
+threshold 380 RMS; alternative Silero VAD must implement same trait.
+
+State machine events: 4 consecutive loud blocks start utterance (`SpeechStarted`), keeping
+up to 14 prefix blocks including start; at 6 quiet blocks `Prepare` then
+`EarlyTranscribe { audio, attempt, blocks }` if ≤150 blocks and attempts<2; loud block while
+early pending → `EarlyCancelled`; 13 quiet blocks → `Utterance { audio incl. trailing quiet,
+blocks, early_pending, early_attempts, end: Silence|MaxLength }`; 1500 blocks force end
+(`MaxLength`). `reset`/`cancel` explicit. Config invariants validated
+(`early_quiet_blocks` in 1..=end, nonzero start/end/prefix, max ≥ start).
+
+## R-SPEECH-3 Early ASR pipeline (`SpeechPipeline`)
+
+Combines `Endpointer` + `Arc<dyn AsrEngine>` + `AsrOptions { language?, hotwords,
+beam_size=1 }` + `Session`. Events: `SpeechStarted`, `Prepare`, `EarlyRequested`,
+`EarlyCancelled`, `EarlyFailed`, `Transcript { result, used_early }`, `TranscriptFailed`.
+Early request runs on worker thread checked against epoch/cancel flag; if speech resumes,
+cancel/join/discard and allow retry within attempt cap; at endpoint await in-flight early
+result if valid else final ASR. Every event/result dropped if session epoch changed; no
+stale transcript dispatched. `cancel()` bumps/cancels cleanly; threads joined (no leak).
+
+## R-SPEECH-4 ASR engines & adapters
+
+`AsrEngine: Send + Sync`: `transcribe(&PcmAudio, &AsrOptions) -> Result<AsrResult, SpeechError>`;
+`name() -> &str`. `AsrResult { text, language?, latency_ms }`; `AsrOptions` language lock
+(`None`/`auto` detect; `fa`/`en` manual), hotwords, greedy `beam_size=1`.
+Adapters: `FakeAsr` deterministic scripted (delays/gates/errors, call recording),
+`WhisperCliAsr` (supervised CLI subprocess with timeout/cleanup; default engine plan for
+Whisper large-v3-turbo), `HttpAsr` (loopback multipart `/inference`-style JSON response),
+`Sky` interfaces for future Qwen3-ASR/streaming sidecars behind same trait.
+Live engine integration/accuracy is measured in `A-ASR-LIVE`; never fake success.
+
+## R-SPEECH-5 TTS router, queue, barge-in
+
+- `TtsEngine: Send + Sync`: `synthesize(text, &TtsOptions{voice?,speed?,language?}) ->
+  Result<PcmAudio, SpeechError>`; `name()`.
+- `TtsLanguage` detect by dominant script (Persian/Arabic script → Fa, otherwise En);
+  `TtsRouter::new(en, fa)` routes per sentence and exposes `engine_for`, `synthesize_routed`.
+  Sentence splitting handles punctuation/abbreviations; streaming `split_complete_sentences`
+  returns complete sentences + remainder; ZWNJ/RTL text preserved.
+- Engines/adapters: `FakeTts`, `HttpTts` (loopback `/v1/audio/speech`, JSON request, decodes
+  RIFF WAV or raw 24 kHz s16le), `JsonLinesTts` supervised persistent sidecar (one JSON
+  request/response line, audio base64 or path; timeout kill+wait; Drop/exit no orphan).
+  Default EN = Kokoro-82M via ONNX/HTTP adapter; default FA = Cilla Lite JSON-lines sidecar
+  (Python allowed as machine-specific supervised sidecar; CC-BY-NC license surfaced).
+  Alternative tiny-ava/Qwen/Kokoro-ONNX paths require measurement/open-question closure.
+- `SpeechQueue` sentence-streams text deltas into synthesis/playback; `speak`,
+  `push_sentence`, `push_text`, `finish_text`, `stop`, `is_speaking`, pending count,
+  errors; barge-in/`stop` clears pending queue, aborts synthesis/playback promptly
+  (`A-BARGE-IN`, target ≤200 ms silence live); no stuck state on play/synthesis error.
+
+## R-SPEECH-6 Loopback-only endpoints
+
+Speech HTTP adapters accept only loopback `http://` endpoints (IPv4 loopback, localhost,
+IPv6 loopback), reject https/non-loopback/credentials/query/fragment, bound response size
+(16 MiB), enforce timeouts, and never log audio/transcripts by default. `tts_jsonl` child
+processes are supervised with timeout and reap; no orphan sidecars.

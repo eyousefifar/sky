@@ -1,0 +1,26 @@
+[package]
+name = "sky-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sky"
+path = "src/main.rs"
+
+[dependencies]
+sky-core = { path = "../sky-core" }
+sky-platform = { path = "../sky-platform" }
+sky-model = { path = "../sky-model" }
+sky-agent = { path = "../sky-agent" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+test-support = ["gpui/test-support"]

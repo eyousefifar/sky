@@ -1,0 +1,162 @@
+# Active model and speech profiles for sky.
+# Machine-readable configuration: schema is parsed and validated by sky-core (deny unknown
+# fields) and checked by scripts/check-docs.sh. One concrete model/speech id per profile.
+# Weights are never committed; download into the cache dir and verify sha256.
+# Vendor claims/alternatives live in docs/reference/, not here.
+#
+# Measured baseline (2026-12-16, Linux COSMIC, RTX 3080 Laptop 8 GB):
+#   LFM3-VL-2B Q4_K_M + mmproj Q8_0 -> 7/7 pointing, p50 341 ms, 2,507 MiB GPU used.
+#   Qwen3.5-4B Q4_K_M + mmproj F16 -> 4/7 pointing (below gate), 4,535 MiB GPU used.
+#   Qwen3-VL-2B Q4_K_M + mmproj F16 -> 5/7 pointing, 3,525 MiB GPU used.
+# See STATE.md for exact commands/results and docs/acceptance.md for gates.
+
+schema = 1
+updated = "2026-12-16"
+
+[serving]
+runtime = "llama.cpp llama-server (OpenAI-compatible /v1/chat/completions, loopback only)"
+default_flags = [
+  "--host", "127.0.0.1",
+  "--jinja",
+  "--reasoning-format", "deepseek",
+  "-ngl", "all",
+  "-fa", "on",
+  "-ctk", "q8_0", "-ctv", "q8_0",
+  "-c", "8192",
+  "-np", "1",
+  "--cache-prompt",
+  "--temp", "0",
+]
+notes = """
+Measured on the Linux box with llama.cpp server-cuda image digest sha256:758a9690...;
+pin/record the exact llama-server version before changing flags. Stop other GPU consumers
+(e.g. docker stop qwen38-9b-distill) first. One active interactive model process at a time.
+Keep model+mmproj+KV <= 5.5 GiB VRAM on the 8 GB RTX 3080 Laptop. LFM models use native
+pointing output ([{"point_2d":[x,y]}]); generic JSON schema is skipped for lfm* (see
+docs/contracts/model.md). TTS engines run on CPU to save VRAM.
+"""
+
+# ---------------------------------------------------------------------------
+# Active model catalog (files pinned with size + sha256)
+# ---------------------------------------------------------------------------
+
+[models.lfm3_vl_2b]
+title = "LiquidAI LFM3-VL-2B (default fast VLM/grounder)"
+role = "vision"
+hf_repo = "LiquidAI/LFM3-VL-2B-GGUF"
+files = [
+  { name = "LFM3-VL-2B-Q4_K_M.gguf", size_mib = 1048.7, role = "model", sha256 = "56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb" },
+  { name = "mmproj-LFM3-VL-2B-Q8_0.gguf", size_mib = 193.6, role = "mmproj", sha256 = "c5c5b58d544a18da919172d2d0368090ea1a4a351b6feb7f8a326a264a5918ab" },
+]
+params = "1.92B (1.73B LM + vision encoder + projector)"
+context = 131072
+license = "LFM Open License v1.0 (free commercial use under US$10M annual revenue; read LICENSE)"
+languages = "en, ar, zh, fr, de, it, ja, ko, pt, es, vi, th, id, hi, ru, pl (no Persian)"
+notes = "Default Linux/Mac profile model. Measured Linux: 7/7 fixture pointing, p50 341 ms. Not for Persian model reasoning; use linux_bilingual for that profile (with its open question)."
+
+[models.qwen3_5_4b]
+title = "Qwen3.5-4B (bilingual Persian/English profile model)"
+role = "vision"
+hf_repo = "unsloth/Qwen3.5-4B-GGUF"
+files = [
+  { name = "Qwen3.5-4B-Q4_K_M.gguf", size_mib = 2614.0, role = "model", sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4" },
+  { name = "mmproj-F16.gguf", size_mib = 641.3, role = "mmproj", sha256 = "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864" },
+]
+params = "4B (hybrid Gated DeltaNet + attention, unified VLM)"
+context = 262144
+license = "Apache-2.0"
+languages = "201 languages and dialects incl. Persian (vendor)"
+notes = "Optional bilingual profile model for Persian/English reasoning. Measured Linux pointing 4/7 on fixture (below gate, p50 664 ms) pending template/quant tuning or alternative; see docs/open-questions.md OQ-MODEL-1."
+
+[models.qwen3_vl_2b]
+title = "Qwen3-VL-2B-Instruct (fallback/evaluation VLM)"
+role = "vision"
+hf_repo = "unsloth/Qwen3-VL-2B-Instruct-GGUF"
+files = [
+  { name = "Qwen3-VL-2B-Instruct-Q4_K_M.gguf", size_mib = 1056.1, role = "model", sha256 = "858fcf2a39dc73b26dd86592cb0a5f949b59d1edb365d1dea98e46b02e955e56" },
+  { name = "mmproj-F16.gguf", size_mib = 781.4, role = "mmproj", sha256 = "cd5a851d3928697fa1bd76d459d2cc409b6cf40c9d9682b2f5c8e7c6a9f9630f" },
+]
+params = "2B VLM"
+context = 32768
+license = "Apache-2.0"
+languages = "English, Chinese and others (not selected for Persian default)"
+notes = "Evaluation fallback only; measured Linux pointing 5/7 on fixture, p50 480 ms (below 6/7 gate). Not referenced by an active profile."
+
+# ---------------------------------------------------------------------------
+# Speech catalog (defaults referenced by profiles; candidates tracked in open questions)
+# ---------------------------------------------------------------------------
+
+[speech.asr.whisper_large_v3_turbo]
+title = "Whisper large-v3-turbo (default ASR plan, EN+FA)"
+runtime = "whisper.cpp CLI (WhisperCliAsr) or loopback HTTP adapter behind AsrEngine"
+params = "809M encoder-heavy"
+license = "MIT"
+languages = "99 languages incl. English + Persian"
+measured = "hinata prior-art on RTX 3080 int8_float16: EN 614 ms / FA 283 ms, warm app 527 ms, ~1,042 MiB VRAM. Not yet re-measured on this box (OQ-MODEL-3)."
+notes = "Default in active profiles until the live EN/FA bake-off chooses otherwise."
+
+[speech.asr.qwen3_asr_0_6b]
+title = "Qwen3-ASR-0.6B (bilingual candidate)"
+runtime = "llama.cpp GGUF server or HTTP adapter behind AsrEngine (format unverified here)"
+params = "0.6B"
+license = "Apache-2.0"
+languages = "30 languages + 22 Chinese dialects incl. Persian and English"
+notes = "Candidate for OQ-MODEL-3; must pass same-clip latency/accuracy/VRAM bake-off before becoming default."
+
+[speech.tts.kokoro_82m]
+title = "Kokoro-82M (default English TTS plan)"
+runtime = "HTTP adapter (HttpTts /v1/audio/speech) or ONNX adapter behind TtsEngine; macOS MLX sidecar later"
+license = "Apache-2.0"
+languages = "English (+ others; no Persian)"
+notes = "Hinata MLX prior-art 287-628 ms/sentence; Linux Kokoros served WAV on loopback. Live measurement in OQ-SPEECH-1/2."
+
+[speech.tts.cilla_lite]
+title = "Cilla Lite (default Persian TTS plan, gated)"
+runtime = "supervised JSON-lines sidecar (JsonLinesTts; Python allowed as machine-specific sidecar)"
+params = "100M, 24 kHz"
+license = "CC-BY-NC-4.0 (personal/non-commercial; commercial license needed)"
+languages = "Persian only (drops Latin words)"
+measured = "Hinata prior-art: warm sidecar, 3.8 s Persian WAV, 1.88x realtime one x86 thread (card). Not yet re-measured here."
+notes = "Default FA profile engine with license surfaced; permissive tiny-ava candidate in OQ-MODEL-4."
+
+[speech.tts.tiny_ava_v2]
+title = "tiny-ava v2 (permissive bilingual TTS candidate)"
+runtime = "ONNX behind TtsEngine (no Python)"
+params = "8.2M, 34 MB ONNX"
+license = "CC-BY-4.0"
+languages = "English + Persian"
+notes = "Candidate in OQ-MODEL-4; evaluate quality/ezafe and choose before claiming permissive FA default."
+
+# ---------------------------------------------------------------------------
+# Profiles: concrete per-machine bundles (one model + speech IDs)
+# ---------------------------------------------------------------------------
+
+[profiles.linux_fast]
+machine = "Linux RTX 3080 Laptop 8 GB / 31 GB RAM"
+intent = "Default Linux profile: fast local pointing + EN/FA commands/speech"
+model = "lfm3_vl_2b"
+speech_asr = "whisper_large_v3_turbo"
+speech_tts_en = "kokoro_82m"
+speech_tts_fa = "cilla_lite"
+estimated_vram_gib = "~2.5 measured GPU total 2,507 MiB (model+mmproj+KV+server); TTS CPU"
+notes = "Passes fixture pointing gate (7/7, p50 341 ms). Persian commands/UI/speech work; VLM reasoning in Persian needs linux_bilingual (see OQ-MODEL-1)."
+
+[profiles.linux_bilingual]
+machine = "Linux RTX 3080 Laptop 8 GB / 31 GB RAM"
+intent = "Optional Persian/English model-reasoning profile"
+model = "qwen3_5_4b"
+speech_asr = "whisper_large_v3_turbo"
+speech_tts_en = "kokoro_82m"
+speech_tts_fa = "cilla_lite"
+estimated_vram_gib = "~4.5 measured GPU total 4,535 MiB (model+mmproj+KV+server); TTS CPU"
+notes = "Pointing measured 4/7 below gate on fixture; keep as optional until OQ-MODEL-1 passes >=6/7 with tuned template/quant or alternative."
+
+[profiles.mac_m4_16gb]
+machine = "MacBook Air M4 16 GB unified (unverified; no Mac smoke yet)"
+intent = "Default Mac profile when available; same concrete model/speech IDs as Linux default"
+model = "lfm3_vl_2b"
+speech_asr = "whisper_large_v3_turbo"
+speech_tts_en = "kokoro_82m"
+speech_tts_fa = "cilla_lite"
+estimated_memory_gib = "~8-10 unified target (unverified; measure on M4 in OQ-MODEL-2)"
+notes = "Requires Mac build/hardware validation (ScreenCaptureKit/CGEvent/AXUIElement + speech engines); tracked in OQ-MODEL-2/OQ-PLAT-3."

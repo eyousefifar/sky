@@ -1,0 +1,20 @@
+[package]
+name = "sky-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sky-eval"
+path = "src/main.rs"
+
+[dependencies]
+sky-core = { path = "../sky-core" }
+sky-platform = { path = "../sky-platform" }
+sky-model = { path = "../sky-model" }
+sky-speech = { path = "../sky-speech" }
+sky-agent = { path = "../sky-agent" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+

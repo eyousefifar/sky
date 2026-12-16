@@ -1,0 +1,237 @@
+# Roadmap — vertical slices
+
+Work top-down. One slice = a small shippable vertical path leaving the workspace healthier;
+do not start a slice whose predecessor's verify command fails unless the failure is recorded
+in `STATE.md` as an explicit blocker. Every slice names contract IDs (`R-*`) and acceptance
+IDs (`A-*`); thresholds/clocks live only in `docs/acceptance.md`.
+
+## Already landed foundation (do not rewrite from scratch)
+
+Verified deterministic pieces in `STATE.md`: `sky-core` action/parser/session/settings,
+`sky-platform` geometry/fakes/X11 driver/IPC/control-map logic, `sky-model` provider/
+supervisor/download/fakes, `sky-speech` PCM/endpointer/early-ASR pipeline/TTS queue/fakes,
+`sky-agent` router/prompt/guard/loop, `sky-eval` commands/injection/pointing/label/voice
+harnesses, GPUI shell modules. Gaps are tracked in `docs/open-questions.md` and `STATE.md`.
+
+---
+
+## S0 — Baseline, strict docs, workspace hygiene
+
+**Covers:** `R-CORE-1/5/6`, `D-009`, `A-QUALITY`.
+**Build:**
+- Rewritten doc set in this repo (`GOAL/AGENTS/README/ROADMAP/STATE`, contracts,
+  acceptance, open questions, testing, setup, UX, decisions, reference archive).
+- `scripts/check-docs.sh` validates links, strict `models.toml`, banned stale terms/IDs.
+- `scripts/verify.sh` runs fmt, clippy `-D warnings`, workspace tests, deterministic evals
+  (`commands`, `injection`, `voice`, `label`), and docs check.
+- Resolve unused-dependency warnings; fix `models.toml` profiles/hashes and any test
+  expectations changed by strict manifest (single model per profile; no experimental
+  entries in active catalog).
+- Align `PointerMode` default and schema/validator mismatches enough to document or fix
+  (track remaining in `OQ-UI-2`, `OQ-EVAL-2`).
+
+**Verify:**
+```bash
+scripts/check-docs.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+scripts/verify.sh
+```
+**Done when:** all commands pass; `STATE.md` records exact results/remaining blockers;
+no stale references to removed planning/ADR files remain.
+
+---
+
+## S1 — One production app path + typed fast path/overlay
+
+**Covers:** `R-AGENT-7`, `R-AGENT-2/3`, `R-CORE-2/3`, `R-UI` bar/overlay, `A-FAST-CMD`,
+`A-OVERLAY-SUBMIT`, `A-OVERLAY-PAINT`, `A-GPUI-QA` start.
+**Build:**
+- `sky-app` constructs `sky_agent::Agent` with adapters (`ChatModelAdapter`/
+  `LocalChatModel`, `PlatformDriver`, `Approver`, `OverlaySink`, `TurnHost`) and sends
+  every typed/voice/IPC turn through it. Delete/stop using the parallel
+  `LocalModelHttpBackend` raw-prompt path and duplicated app-side turn/guard logic.
+- `label Hello` fast path reaches real GPUI overlay through the production path with zero
+  model/screenshot; stop/Esc/review state transitions work through the same path.
+- Replace model/mic UI actions that are stubs with honest disabled/error states until
+  S2/S3 (no fake success).
+- Add `#[gpui::test]` headless tests where buildable + overlay paint timing instrumentation.
+
+**Verify:**
+```bash
+cargo test -p sky-agent -p sky-app
+cargo run -q -p sky-eval -- commands
+cargo run -q -p sky-eval -- label --iterations 20
+cargo run -p sky -- --probe
+# manual on COSMIC: sky --toggle; type `label Hello`; verify mark, Esc/Stop/hide
+```
+**Done when:** production path uses `Agent` only; fast path/overlay tests pass; real GPUI
+paint latency recorded for `A-OVERLAY-PAINT`; `STATE.md` updated.
+
+---
+
+## S2 — Model manifest/service & app download/load integration
+
+**Covers:** `R-MODEL-1/2/3/4`, `A-VISION-POINTING`, `A-RESOURCES`, `OQ-MODEL-5`,
+`OQ-EVAL-1` pointing metadata.
+**Build:**
+- Strict `models.toml` parsing/tests: profiles resolve one concrete `model`, speech IDs
+  known; every active file has exact size+sha256. Add tests for checksum mismatch abort,
+  missing file errors, unknown profile/model rejection.
+- Wire app `download()` to `sky_model::download_file`/manifest verification and
+  `load_profile()`/stop to `ModelService`/`LlamaServer`; add CLI `--download <model>`.
+- Harden supervisor: `/props`/model metadata check, wait-for-VRAM-free before swap
+  (poll/metric), crash monitor/restart policy, graceful stop then kill fallback, log path.
+- Pointing eval captures required metadata (machine/model/file/quant/flags/prompt/commit)
+  and checks both hit-rate and p50 latency gates.
+
+**Verify:**
+```bash
+cargo test -p sky-core -p sky-model -p sky-app
+# with local model server:
+cargo run -q -p sky-eval -- pointing --server-url http://127.0.0.1:PORT/v1 --model lfm3-vl-2b
+# app smoke: download/load/status/stop profile, confirm no orphan PIDs and VRAM freed
+```
+**Done when:** tests cover manifest/hashes/lifecycle; app download/load/stop works; live
+pointing meets `A-VISION-POINTING` on LFM3; `OQ-MODEL-5` closed or narrowed with evidence.
+
+---
+
+## S3 — Speech end-to-end + live engines + defaults
+
+**Covers:** `R-SPEECH-1..6`, `R-AGENT-7`, `A-VOICE-FAST`, `A-ASR-LIVE`, `A-BARGE-IN`,
+`A-SPEECH-LIVE`, `OQ-MODEL-3/4`, `OQ-SPEECH-1/2`, `OQ-UI-2` if applicable.
+**Build:**
+- Wire app PTT/mic + `SpeechPipeline` + `TtsRouter`/`SpeechQueue` through production
+  `Agent`; Stop/barge-in stops capture/model/playback; honest errors when engines missing.
+- Implement/configure real engine adapters for chosen defaults (Whisper ASR, Kokoro EN,
+  Cilla FA sidecar; preserve loopback/supervision policy); record machine-specific setup.
+- Run EN/FA live clip bake-off (same 10+10 clips) including latency/accuracy/VRAM; close
+  OQ-MODEL-3/4 with measured choice; run live mic/TTS/barge-in smoke.
+- Keep synthetic `sky-eval voice` gate green for pipeline structure.
+
+**Verify:**
+```bash
+cargo test -p sky-speech -p sky-app -p sky-agent
+cargo run -q -p sky-eval -- voice
+# live (SKY_LIVE=1 / #[ignore]): real clips, mic capture, TTS playback, barge-in, orphan check
+```
+**Done when:** `A-ASR-LIVE`/`A-SPEECH-LIVE`/`A-BARGE-IN` measured and recorded or exact
+blocker updated in STATE; app voice path wired to Agent with no stubs.
+
+---
+
+## S4 — Platform completion (COSMIC portals/AT-SPI, active window, macOS)
+
+**Covers:** `R-PLAT-2/3/4/6/7`, `A-TAKEOVER` platform prerequisites, `OQ-PLAT-1..5`,
+`OQ-MODEL-2` Mac build prerequisites.
+**Build:**
+- Linux COSMIC Wayland: implement ScreenCast + RemoteDesktop capture/input via portals
+  behind `PlatformDriver` (session consent, restore token, PipeWire frames, pointer/key
+  injection) with X11/XWayland fallback selection documented/tested.
+- AT-SPI control-map tree reader in Rust with role filter, bounds normalization, redaction;
+  probe real apps, opt-in hints end-to-end.
+- Active-window detection on COSMIC/Wayland fallback; overlay click-through/layer-shell
+  check; hotkey/tray decision (compositor shortcut IPC + documented tray defer or SNI).
+- macOS: implement ScreenCaptureKit capture, CGEvent input, AXUIElement control map, TCC
+  permission checks; compile + smoke on Mac hardware.
+
+**Verify:**
+```bash
+cargo test -p sky-platform
+cargo run -p sky-platform --example sky-probe > /tmp/sky-probe.json
+# live smoke matrix on COSMIC/XWayland and X11: label/screenshot/type/scroll/point/click
+# live on Mac: capture/input/control map/permissions smoke
+```
+**Done when:** implemented backend(s) and limitations match `docs/contracts/platform.md`
+matrix + `A-TAKEOVER` platform bits; probe/STATE updated honestly; macOS claims only if
+measured on Mac.
+
+---
+
+## S5 — Agent safety/loop completeness + live fixture tasks
+
+**Covers:** `R-AGENT-2..6`, `R-CORE-1/4/5`, `A-TASK-LOOP`, `A-SAFETY-INJECTION`,
+`A-CANCEL`, `A-APPROVAL`, `A-TAKEOVER`, `OQ-AGENT-1/3`, `OQ-EVAL-2`.
+**Build:**
+- Tighten JSON schema/validator alignment and answer-only/tool behavior (`OQ-EVAL-2`);
+  keep LFM schema-skip exception documented/tested.
+- Extend takeover monitoring to actions/Point and key/focus where platform allows; wire
+  `TurnHost` bar-overlap hide/restore/focus in app; test cancellation races.
+- Ensure fast-path trust/approval lists match `R-CORE-5`; review sheet uses Rust guard.
+- Build controlled fixture app window + 3 scripted multi-step tasks (10-task corpus S7);
+  run with local VLM; injection/cancellation/approval tests green.
+
+**Verify:**
+```bash
+cargo test -p sky-core -p sky-agent -p sky-app
+cargo run -q -p sky-eval -- injection
+scripts/verify.sh
+# live fixture tasks with local VLM on controlled desktop
+```
+**Done when:** `A-TASK-LOOP` 3/3 live + all deterministic safety/cancel/approval/takeover
+tests pass; `STATE.md` records numbers/gaps.
+
+---
+
+## S6 — UX completion, i18n/RTL, GPUI tests, onboarding/settings
+
+**Covers:** `docs/ux.md`, `R-AGENT-7` adapters, `A-GPUI-QA`, `OQ-UI-1/2/3/4`.
+**Build:**
+- Complete bar states/listening/waveform/thinking/answer/review/error/paused; overlay
+  marks/expiry/clamping/click-through; settings rows (profile/download/load/status,
+  speech language/status, permissions, pointer sensitivity, hints toggle default off,
+  privacy, logs, appearance, reduced motion, licenses); onboarding skippable offline.
+- Localize EN+FA strings and RTL-aware text/input/labels; Persian font fallback; verify
+  shaping on COSMIC/macOS.
+- Add GPUI headless tests for state transitions, focus/escape, review approve/cancel,
+  overlay marks, settings/profile save, onboarding; accessibility roles/labels; keyboard
+  only; screenshots light/dark EN/FA; reduced motion.
+- Fix focus policy per `docs/ux.md`; bar overlap without focus steal; window position
+  persistence.
+
+**Verify:**
+```bash
+cargo test -p sky-app --features test-support
+cargo test --workspace
+# manual visual QA checklist in docs/ux.md on COSMIC (+ Mac when available)
+```
+**Done when:** `A-GPUI-QA` checklist/tests/screenshots pass; no hard-coded untranslated
+user-facing UI strings; `OQ-UI-*` closed or narrowed with evidence.
+
+---
+
+## S7 — Eval corpus, packaging, docs sync
+
+**Covers:** `A-*` full suite, `R-MODEL-1` licensing/packaging, docs hygiene.
+**Build:**
+- Expand eval corpus: 7 fixture + own 20 screenshots/controls, 20 EN/20 FA commands,
+  10 EN/10 FA real clips, 10 multi-step tasks, injection/takeover fixtures; full metadata
+  + gates in `sky-eval`; record p50/p95 memory/binary/startup numbers.
+- Optimization pass only with measured wins (from reference evidence): quant/profile
+  choice, KV/image-token settings, prompt cache, screenshot hash skip/region crop, thread
+  tuning, idle unload; update `models.toml`/`STATE.md` with measurements.
+- Packaging: app bundle + model manager/one setup helper; Linux desktop entry; macOS .app
+  Info.plist usage strings/signing notes; sidecar discovery/bundling; license/NOTICE
+  screen (Cilla CC-BY-NC, LFM license, Apache/MIT).
+- Docs sync: update contracts/decisions/open questions/STATE/ROADMAP; delete stale notes;
+  ensure every `R-*`/`A-*` gate has evidence or an open-question entry.
+
+**Verify:**
+```bash
+scripts/verify.sh
+scripts/check-docs.sh
+# packaged build smoke on fresh-ish config; full eval benchmark run recorded in STATE
+```
+**Done when:** fresh checkout + one setup command reaches working local demo on Linux;
+all v1 gates met or documented with reasons; no warnings/orphans; docs match code.
+
+---
+
+## Backlog (post-v1, requires new decision entry)
+
+Optional cloud providers behind `ChatModel` (opt-in); multi-monitor/DPI/HDR; macOS tray/
+launch-at-login polish; Windows backend; streaming omni model experiments; split VLM+text
+planner profile (requires two-model supervisor contract); day/task SQLite integration;
+fine-tuning/LoRA grounding; speculative decoding only if measured win.

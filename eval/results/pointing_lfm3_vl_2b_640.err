@@ -1,0 +1,8 @@
+warning: unused dependency `sky-speech`
+  --> crates/sky-eval/Cargo.toml:15:1
+   |
+15 | sky-speech = { path = "../sky-speech" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `sky-speech`

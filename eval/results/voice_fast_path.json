@@ -26,8 +26,8 @@
   "meta": {
     "acceptance_id": "A-VOICE-FAST",
     "command": "voice",
-    "commit": "83e1f68",
-    "date": "2026-12-16T13:41:40+0330",
+    "commit": "c3dacc7",
+    "date": "2026-12-16T13:42:03+0330",
     "engine": "FakeAsr(reference transcripts, simulated 120ms latency)",
     "engine_version": "FakeAsr(reference transcripts, simulated 120ms latency)",
     "flags": null,

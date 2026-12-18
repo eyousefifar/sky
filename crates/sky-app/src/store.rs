@@ -22,6 +22,7 @@ use crate::state::{BarPhase, BarState, EscAction, History, OverlayState, ReviewS
 use sky_agent::{ApprovalDecision, OutcomeKind, TurnOutcome};
 use sky_core::config::LanguageSetting;
 use sky_core::{Language, ModelsConfig, Session, Settings};
+use sky_platform::input_monitor::{Decision as InputDecision, InputArbiter};
 use sky_platform::{DisplayGeometry, NormRect, PlatformDriver};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -101,6 +102,11 @@ pub struct AppStore {
     pub bar_hidden_by_overlap: bool,
     pub bar_user_hidden: bool,
     pub bar_overlap_log: Vec<BarOverlapAction>,
+    input_arbiter: InputArbiter,
+    /// Local foreground UI interactions (review buttons, typing, Stop) are
+    /// not target-app takeover: the X11 raw monitor also sees those physical
+    /// events, so ignore interruptions within a short window around them.
+    local_ui_until: Option<Instant>,
 }
 
 impl AppStore {
@@ -197,7 +203,13 @@ impl AppStore {
             bar_hidden_by_overlap: false,
             bar_user_hidden: false,
             bar_overlap_log: Vec::new(),
+            input_arbiter: InputArbiter::new(),
+            local_ui_until: None,
         }
+    }
+
+    fn note_local_ui_input(&mut self, now: Instant) {
+        self.local_ui_until = Some(now + std::time::Duration::from_millis(150));
     }
 
     pub fn language(&self) -> LanguageSetting {
@@ -441,9 +453,11 @@ impl AppStore {
             return false;
         }
         let now = Instant::now();
+        self.note_local_ui_input(now);
         self.speech.stop_all();
         self.mic_active = false;
         self.speech_error = None;
+        self.input_arbiter.reset();
         let epoch = self.session.bump();
         self.active_turn = self.active_turn.wrapping_add(1);
         let turn_id = self.active_turn;
@@ -485,6 +499,8 @@ impl AppStore {
     /// Cancel current work, wake any pending approval, cancel pending review,
     /// clear marks and reset the agent parser. Bumps the session epoch.
     fn stop_inner(&mut self, now: Instant, source: &str) -> bool {
+        self.input_arbiter.reset();
+        self.note_local_ui_input(now);
         self.session.bump();
         self.speech.stop_all();
         self.mic_active = false;
@@ -513,6 +529,7 @@ impl AppStore {
 
     /// Esc key. Returns what the view should do (hide window etc.).
     pub fn handle_escape(&mut self, now: Instant, cx: &mut gpui::Context<Self>) -> EscAction {
+        self.note_local_ui_input(now);
         self.speech.stop_all();
         self.mic_active = false;
         let has_review = self.review.is_pending();
@@ -523,6 +540,7 @@ impl AppStore {
             crate::services::log::log_event("review", serde_json::json!({"decision": "cancel"}));
         }
         let action = self.bar.escape(now, has_review);
+        self.input_arbiter.reset();
         match action {
             EscAction::CancelReview => {
                 self.overlay.clear();
@@ -565,8 +583,10 @@ impl AppStore {
             return true;
         }
         let now = Instant::now();
+        self.note_local_ui_input(now);
         self.speech.stop_all();
         self.speech_error = None;
+        self.input_arbiter.reset();
         let epoch = self.session.bump();
         self.active_turn = self.active_turn.wrapping_add(1);
         self.review.cancel();
@@ -617,6 +637,7 @@ impl AppStore {
     // ------------------------------------------------------------------
 
     pub fn review_focus_next_internal(&mut self) -> bool {
+        self.note_local_ui_input(Instant::now());
         if !self.review.is_pending() {
             return false;
         }
@@ -631,6 +652,7 @@ impl AppStore {
     }
 
     pub fn review_activate_internal(&mut self) -> bool {
+        self.note_local_ui_input(Instant::now());
         let Some(pending) = self.review.pending().cloned() else {
             return false;
         };
@@ -686,6 +708,7 @@ impl AppStore {
     }
 
     pub fn cancel_review_internal(&mut self) -> bool {
+        self.note_local_ui_input(Instant::now());
         let Some(pending) = self.review.pending().cloned() else {
             return false;
         };
@@ -739,6 +762,32 @@ impl AppStore {
     pub fn handle_event_no_cx(&mut self, event: AppEvent, now: Instant) -> bool {
         let lang = self.settings.language;
         match event {
+            AppEvent::UserInput(event) => {
+                let busy = self.bar.is_busy() || self.review.is_pending();
+                // Clicks/keys handled by our own bar/review/settings must not
+                // cancel the turn or approval they operate on. Esc twice still
+                // kills via the arbiter's independent kill switch.
+                let local_ui = self.review.is_pending()
+                    || self.local_ui_until.is_some_and(|until| now < until);
+                let decision = self.input_arbiter.observe(event, busy && !local_ui);
+                match decision {
+                    InputDecision::Ignore => false,
+                    InputDecision::Interrupt => {
+                        crate::services::log::log_event(
+                            "input_takeover",
+                            serde_json::json!({"decision": "interrupt", "busy": busy}),
+                        );
+                        self.stop_inner(now, "user_input")
+                    }
+                    InputDecision::KillAll => {
+                        crate::services::log::log_event(
+                            "input_takeover",
+                            serde_json::json!({"decision": "kill_all"}),
+                        );
+                        self.stop_inner(now, "esc_twice")
+                    }
+                }
+            }
             AppEvent::OverlayUpdate {
                 turn_id,
                 epoch,
@@ -2788,6 +2837,64 @@ mod tests {
                 y: 400.0
             }
         );
+    }
+
+    #[test]
+    fn global_user_input_interrupts_busy_turn_and_esc_twice_stops_when_idle() {
+        use sky_platform::input_monitor::{UserEvent, UserEventKind, EVENT_TAG};
+        let (mut store, _driver) = store_with_chat(offline_fake(), false);
+        // Agent busy (thinking or blocked in approval): any user key interrupts.
+        store.bar.begin_thinking("Working");
+        let epoch_before = store.session.current();
+        let key = UserEvent {
+            kind: UserEventKind::KeyDown { escape: false },
+            tag: 0,
+            t: 1.0,
+        };
+        assert!(store.handle_event_no_cx(AppEvent::UserInput(key), Instant::now()));
+        assert!(store.session.current() > epoch_before);
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        // Agent input (XTest tagged) never interrupts even while busy.
+        store.bar.begin_thinking("Working");
+        let epoch_before = store.session.current();
+        let ours = UserEvent {
+            kind: UserEventKind::MouseDown,
+            tag: EVENT_TAG,
+            t: 2.0,
+        };
+        assert!(!store.handle_event_no_cx(AppEvent::UserInput(ours), Instant::now()));
+        assert_eq!(store.session.current(), epoch_before);
+        assert_eq!(store.bar.phase, BarPhase::Thinking);
+        // Local foreground UI interaction (e.g. clicking Allow once) is not
+        // target-app takeover: a physical key/click near it is ignored.
+        store.bar.begin_thinking("Working");
+        store.local_ui_until = Some(Instant::now() + Duration::from_secs(1));
+        let epoch_before = store.session.current();
+        assert!(!store.handle_event_no_cx(
+            AppEvent::UserInput(UserEvent {
+                kind: UserEventKind::KeyDown { escape: false },
+                tag: 0,
+                t: 2.5,
+            }),
+            Instant::now()
+        ));
+        assert_eq!(store.session.current(), epoch_before);
+        assert_eq!(store.bar.phase, BarPhase::Thinking);
+        // Idle: single Escape ignored, two Escape within a second stop.
+        store.bar.set_idle("Idle");
+        let esc = UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: 3.0,
+        };
+        assert!(!store.handle_event_no_cx(AppEvent::UserInput(esc), Instant::now()));
+        let epoch_before = store.session.current();
+        let esc2 = UserEvent { t: 3.4, ..esc };
+        assert!(store.handle_event_no_cx(AppEvent::UserInput(esc2), Instant::now()));
+        assert!(store.session.current() > epoch_before);
+        assert_eq!(store.bar.phase, BarPhase::Idle);
+        // Kill switch reset by stop: the next Esc alone is ignored again.
+        assert!(!store.handle_event_no_cx(AppEvent::UserInput(esc2), Instant::now()));
     }
 
     #[test]

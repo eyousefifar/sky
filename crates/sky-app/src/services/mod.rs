@@ -5,6 +5,7 @@
 //! text are logged.
 
 pub mod events;
+pub mod input;
 pub mod log;
 pub mod model_ops;
 pub mod models;

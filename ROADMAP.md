@@ -14,8 +14,11 @@ pending); `S2` manifest/supervisor/app download-load-stop/CLI + live pointing 7/
 `eval/speech_live`/app wiring landed (human-mic clips + app mic/TTS/barge-in live smoke
 pending); `S4` Linux portal/AT-SPI/restore token + macOS backend implemented/compile-
 checked (consent capture/input, PipeWire, macOS runtime pending); `S5` pointer takeover,
-TurnHost overlap, safety tests, and live 10/10 fixture corpus landed (key/focus takeover
-+ live focus smoke pending); `S6` EN/FA/RTL UI + 18 GPUI headless tests landed (real
+TurnHost overlap, Freefall-derived X11/XInput2 global input monitor (Esc-twice kill,
+busy input-wins interrupt, XTest tagging, local-UI grace, fail-closed disconnect; live
+monitor-start smoke pass), safety tests, and live 10/10 fixture corpus landed (physical
+input/focus smoke + Wayland GlobalShortcuts pending); `S6` EN/FA/RTL UI + 18 GPUI
+headless tests landed (real
 screenshots/shaping/paint + non-owned English error strings + Vazirmatn pending);
 `S7` packaging/licenses/setup helper + 10-task/speech-live fixtures landed (release packaged
 smoke, human speech/ASR quality, final independent audits pending).
@@ -187,7 +190,12 @@ measured on Mac.
 - Tighten JSON schema/validator alignment and answer-only/tool behavior (`OQ-EVAL-2`);
   keep LFM schema-skip exception documented/tested.
 - Extend takeover monitoring to actions/Point and key/focus where platform allows; wire
-  `TurnHost` bar-overlap hide/restore/focus in app; test cancellation races.
+  `TurnHost` bar-overlap hide/restore/focus in app; test cancellation races. **Landing
+  2026-12-19:** `sky-platform::input_monitor` (Freefall MIT attribution) + app foreground
+  wiring: X11/XInput2 raw monitor, `KillSwitch`/`InputArbiter`, XTest `EVENT_TAG` ignore,
+  Esc-twice kill, busy user-input interrupt, local-UI grace, fail-closed monitor death;
+  pure tests + ignored live monitor-start smoke on COSMIC XWayland pass. Physical-input/
+  focus live smoke and Wayland GlobalShortcuts binding remain open.
 - Ensure fast-path trust/approval lists match `R-CORE-5`; review sheet uses Rust guard.
 - Build controlled fixture app window + scripted multi-step tasks; run with local VLM;
   injection/cancellation/approval tests green. **Status:** GTK3 fixture app, simulated

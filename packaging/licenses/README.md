@@ -7,7 +7,8 @@ are downloaded or configured separately by the user.
 
 | File | Component | License / obligation |
 |---|---|---|
-| `MIT-NOTICES.txt` | sky app, Opensky attribution, Whisper, whisper.cpp, llama.cpp | MIT: include copyright + permission notice |
+| `MIT-NOTICES.txt` | sky app, Opensky and Freefall attribution, Whisper, whisper.cpp, llama.cpp | MIT: include copyright + permission notice |
+| `freefall-MIT.txt` | Freefall-adapted X11/XInput2 user-input monitor + KillSwitch/InputArbiter | MIT: include copyright + permission notice + changes note |
 | `Apache-2.0-NOTICE.txt` | Qwen models, Kokoro-82M, GPUI/gpui_platform | Apache-2.0: include license text + NOTICE/attribution |
 | `LFM-Open-License-v1.0-NOTICE.txt` | LFM3-VL-2B (default profile model) | LFM Open License v1.0; verify terms before redistributing weights |
 | `Cilla-CC-BY-NC-4.0-WARNING.txt` | Cilla Lite Persian TTS sidecar | CC-BY-NC-4.0: personal/non-commercial only; surface warning in UI |

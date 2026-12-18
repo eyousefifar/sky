@@ -116,6 +116,9 @@ pub enum AppEvent {
         text: String,
         used_early: bool,
     },
+    /// Observed global user input (X11/XWayland XInput2 raw event or monitor
+    /// stop signal) forwarded from the OS monitor thread to the foreground.
+    UserInput(sky_platform::input_monitor::UserEvent),
     /// Background shutdown cleanup finished (model server stopped, etc.).
     ShutdownComplete { ok: bool, message: String },
     /// Worker TurnHost requests a foreground bar-overlap check; the foreground

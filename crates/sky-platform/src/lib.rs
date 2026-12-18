@@ -5,6 +5,7 @@
 pub mod controls;
 pub mod fake;
 pub mod geometry;
+pub mod input_monitor;
 pub mod ipc;
 pub mod takeover;
 pub mod traits;

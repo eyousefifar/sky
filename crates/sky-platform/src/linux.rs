@@ -466,7 +466,7 @@ pub(crate) fn modifier_keysym(m: &str) -> Result<u32, SkyError> {
     }
 }
 
-fn keycode_for_keysym(conn: &RustConnection, keysym: u32) -> Result<u8, SkyError> {
+fn keycodes_for_keysym(conn: &RustConnection, keysym: u32) -> Result<Vec<u8>, SkyError> {
     let setup = conn.setup();
     let min = setup.min_keycode;
     let max = setup.max_keycode;
@@ -477,19 +477,34 @@ fn keycode_for_keysym(conn: &RustConnection, keysym: u32) -> Result<u8, SkyError
         .reply()
         .map_err(|e| SkyError::Backend(e.to_string()))?;
     let per = mapping.keysyms_per_keycode.max(1) as usize;
+    let mut out = Vec::new();
     for (i, row) in mapping.keysyms.chunks(per).enumerate() {
         if row.contains(&keysym) {
-            return Ok(min + i as u8);
+            out.push(min + i as u8);
         }
     }
     // Uppercase ASCII letters map to lowercase keysym with Shift; callers pass
     // lowercase already, but accept uppercase fallback.
-    if keysym < 128 && (keysym as u8).is_ascii_uppercase() {
-        return keycode_for_keysym(conn, keysym + 32);
+    if out.is_empty() && keysym < 128 && (keysym as u8).is_ascii_uppercase() {
+        return keycodes_for_keysym(conn, keysym + 32);
     }
-    Err(SkyError::Backend(format!(
-        "no keycode for keysym {keysym:#x}"
-    )))
+    Ok(out)
+}
+
+fn keycode_for_keysym(conn: &RustConnection, keysym: u32) -> Result<u8, SkyError> {
+    keycodes_for_keysym(conn, keysym)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| SkyError::Backend(format!("no keycode for keysym {keysym:#x}")))
+}
+
+/// Every keycode carrying Escape on this keyboard mapping (raw XInput2
+/// monitor checks keycode, not keysym). Adapted from Freefall's Linux driver.
+pub(crate) fn escape_keycodes(conn: &RustConnection) -> Result<Vec<u32>, SkyError> {
+    Ok(keycodes_for_keysym(conn, KS_ESCAPE)?
+        .into_iter()
+        .map(u32::from)
+        .collect())
 }
 
 /// Pure chord parser mirroring `sky_core::action::validate_chord`'s closed key

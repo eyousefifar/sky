@@ -67,6 +67,13 @@ AccessKit/focus; real COSMIC/macOS display/screenshot QA remains pending (`STATE
   max-length; early ASR cancel/use-if-ready; ASR/TTS adapters + sidecar timeout/kill;
   script router/mixed sentences; sentence splitter; barge-in queue stop/no stuck state;
   loopback endpoint validation.
+- Global input monitor (`R-PLAT-4`/`R-AGENT-6`): `KillSwitch` Esc-twice within 1 s,
+  agent-tagged `EVENT_TAG` events ignored, busy key/button/scroll/three-move interrupt,
+  `MonitorSignal::Stop` and closed-channel fail-closed as Esc twice; `sky-app` store test
+  covers busy interrupt, agent-tag ignore, local-UI grace, Esc-twice kill and reset.
+  Live ignored `x11_monitor_starts_on_this_display` started the XInput2 monitor on
+  COSMIC XWayland `DISPLAY=:1` on 2026-12-19; physical-input/focus live smoke remains
+  pending (`OQ-AGENT-1`).
 - Agent loop (`R-AGENT-2/3`): fake model action batch → label/guard/driver recording;
   screen unchanged path feeds observation/no blind repeat; correction retry exactly once
   with nothing executed; max rounds; injection text cannot create actions outside schema;

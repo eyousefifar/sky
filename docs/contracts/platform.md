@@ -1,7 +1,7 @@
 # Contract: platform (`sky-platform`)
 
 Normative geometry, driver, control-map, takeover, IPC, and permission rules. Source of
-truth for signatures is `crates/sky-platform/src/{geometry,controls,traits,ipc,takeover,linux,macos}.rs`.
+truth for signatures is `crates/sky-platform/src/{geometry,controls,traits,ipc,takeover,input_monitor,linux,portal,macos}.rs`.
 
 ## R-PLAT-1 Coordinates & display geometry
 
@@ -91,9 +91,28 @@ Pointer profiles (`PointerMode`):
 `moved_during_action(mode, expected, current)` > action limit; `PointerWatcher::sample`
 returns true on takeover; wait limit is `max(profile.wait_limit, 6)` px. Monitoring covers
 model waits (AskAct+Point) and action execution/wait in `sky-agent`; production TurnHost
-hides/restores bar via foreground events. Remaining gap: key/focus takeover where platform
-allows and live COSMIC focus/no-steal smoke (`OQ-AGENT-1`). On takeover bump session epoch
-and stop.
+hides/restores bar via foreground events.
+
+Global user-input monitor (`input_monitor.rs`, adapted from Freefall MIT with attribution
+in `packaging/licenses/freefall-MIT.txt`): `UserEvent { kind: KeyDown{escape}|KeyUp|
+MouseDown|MouseUp|MouseMove|Scroll, tag, t }`, `KillSwitch` (two Escape presses within
+`ESCAPE_DOUBLE_WINDOW_S = 1.0` s trigger `KillAll`), and `InputArbiter` (`EVENT_TAG =
+0x05C7_D1FE` events are ignored; while agent busy a keydown/mousedown/scroll or three
+mouse moves within `MOVE_TAKEOVER_WINDOW_S = 0.25` s return `Interrupt`; Escape twice
+returns `KillAll` even when idle). Linux `InputMonitor::start_x11()` selects XInput2 raw
+events on the root window for master device 1 on a dedicated connection/thread, maps
+XI2 raw event types to `UserEvent`, and tags XTest slave device ids as `EVENT_TAG` so
+agent-injected input never counts as takeover. `MonitorSignal::Stop` or a closed/dead
+monitor channel yields `stop_events(t)` = two Escape events (fail closed). Raw events
+are observed, not consumed. `sky-app` forwards monitor signals into the foreground event
+queue (`AppEvent::UserInput`) and stops/bumps the session epoch on busy `Interrupt` or
+`KillAll`; review-pending/local-UI interactions are excluded by a 150 ms local-UI grace
+(with Esc-twice kill still active) so clicking Allow once/Stop does not cancel itself.
+Wayland GlobalShortcuts portal binding is not implemented; the compositor shortcut
+`sky --stop`/`--toggle` over IPC remains the Wayland-native stop path. Monitor start was
+live-smoked on this COSMIC XWayland `DISPLAY=:1` (`x11_monitor_starts_on_this_display`
+ignored test, 2026-12-19); live physical-input/focus/no-steal smoke on COSMIC remains
+pending (`OQ-AGENT-1`, `OQ-PLAT-4`). On takeover bump session epoch and stop.
 
 ## R-PLAT-5 Host IPC & CLI
 
@@ -113,7 +132,7 @@ model files into the cache. No secrets/pixels in probe/log output.
 | UI | GPUI Wayland/X11 (local sysroot workaround for missing dev libs) | GPUI X11 | GPUI Metal |
 | Input transport caveat | Portal RemoteDesktop on Wayland; eval fixture uses GDK core events + window-targeted SendEvent (controlled-testing only) | XTest/xdotool on real X11; COSMIC XWayland XTest events dropped | CGEvent |
 | Overlay | GPUI transparent layer-shell/popup; click-through input region | transparent X11/focusable-off | borderless transparent, ignores mouse |
-| Hotkey | user compositor shortcut → `sky --toggle` (no GlobalShortcuts portal on COSMIC); in-app PTT | global-hotkey/X11 target + IPC | global hotkey + IPC target |
+| Hotkey | user compositor shortcut → `sky --toggle`/`--stop` via IPC; in-app PTT; X11/XWayland XI2 raw monitor for Esc-twice/input-wins (Wayland-native global visibility & GlobalShortcuts binding not verified) | X11 XI2 monitor + global-hotkey/X11 target + IPC | global hotkey + IPC target |
 | Capture | `linux-portal` Screenshot portal + X11/XWayland fallback; live consent smoke pending; PipeWire ScreenCast frames target | X11 working | ScreenCaptureKit `SCScreenshotManager` (macOS 14+) + CoreGraphics fallback (compile-checked; live Mac smoke pending) |
 | Input | `linux-portal` RemoteDesktop portal + X11/XWayland fallback (both implemented; live consent/injection smoke pending) | XTest/xdotool | CGEvent (compile-checked; live Mac smoke pending) |
 | Control map | AT-SPI tree reader active via zbus; toolkit/multi-monitor limits | AT-SPI active | AXUIElement bounded/hit-tested/redacted (compile-checked; live Mac smoke pending) |

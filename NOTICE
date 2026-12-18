@@ -7,6 +7,10 @@ Third-party components and model licenses (informational; weights are NOT bundle
 - Opensky reference (upstream-opensky/, not shipped) — MIT (Copyright (c) 2026
   Saad Kamal and Opensky contributors); ideas/validation/redaction rules adapted
   with attribution.
+- Freefall (github.com/walidboulanouar/freefall, commit 67d3757…, not shipped) —
+  MIT (Copyright (c) 2026 Freefall contributors); X11/XInput2 user-input monitor
+  and KillSwitch/InputArbiter rules adapted with attribution (global monitor
+  slice only; see packaging/licenses/freefall-MIT.txt).
 - LFM3-VL-2B (LiquidAI) — LFM Open License v1.0 (free commercial use under US$10M
   annual revenue; read LICENSE before redistribution).
 - Qwen3.5-4B, Qwen3-VL-2B-Instruct, Qwen3-ASR-0.6B — Apache-2.0.

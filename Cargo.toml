@@ -25,7 +25,7 @@ tempfile = "3"
 sha2 = "0.10"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-x11rb = { version = "0.13", features = ["xtest", "randr", "image", "allow-unsafe-code"] }
+x11rb = { version = "0.13", features = ["xtest", "xinput", "randr", "image", "allow-unsafe-code"] }
 hound = "3.5"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 clap = { version = "4", features = ["derive"] }

@@ -7,6 +7,10 @@ Copyright (c) 2026 sky contributors
 Opensky (read-only reference / prior art; not shipped in build artifacts)
 Copyright (c) 2026 Saad Kamal and Opensky contributors
 
+Freefall (reference; global X11/XInput2 input-monitor slice adapted with
+attribution, not shipped as a separate component)
+Copyright (c) 2026 Freefall contributors
+
 Whisper large-v3-turbo model (not bundled) — OpenAI, MIT License.
 whisper.cpp runtime (optional, not bundled) — ggml-org, MIT License.
 llama.cpp / llama-server runtime (not bundled) — ggml-org, MIT License.

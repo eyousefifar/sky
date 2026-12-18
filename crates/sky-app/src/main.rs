@@ -195,6 +195,7 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
     let wake = services::UiWake::new(cx.foreground_executor().to_send(), wake_tx);
     let (agent_model, model_info) = services::production_agent_model(&profile, model_slot);
     let speech = SpeechService::production(queue.clone(), wake.clone());
+    let wake_for_input = wake.clone();
     let engine = services::TurnEngine::spawn(
         agent_model,
         driver.clone(),
@@ -220,6 +221,9 @@ fn run_app(cx: &mut App, ipc: Arc<Mutex<Option<IpcServer>>>) {
     let wm = shared_window_state();
     open_bar_window(cx, &store_entity, &wm);
     open_overlay_window(cx, &store_entity, &wm);
+
+    // Global Esc-twice / user-input takeover monitor (best effort; honest log).
+    services::input::spawn(queue.clone(), wake_for_input);
 
     let queue_for_loop = queue.clone();
     let store_for_loop = store_entity.clone();

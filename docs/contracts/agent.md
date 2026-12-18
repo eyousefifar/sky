@@ -92,10 +92,19 @@ abortable waits stop promptly on epoch/takeover. Before pointer target actions (
 clicks with coords), compute a small target rect around point (`point_rect` clamped
 0..990) and call `TurnHost::hide_if_overlapping`; restore bar after action/error/abort.
 `sky-app`'s production TurnHost forwards hide/restore requests to the foreground via
-events (bounded wait) and reopens the bar focus-neutrally. Remaining target: key/focus
-takeover where platform allows and live COSMIC focus/no-steal smoke (`OQ-AGENT-1`,
-`A-TAKEOVER`). After a mutating batch, wait a short settle interval (~60 ms) before the
-fresh verification frame so repaint/compositor updates are visible.
+events (bounded wait) and reopens the bar focus-neutrally. `sky-app` also forwards the
+platform global input monitor (`R-PLAT-4` `sky_platform::input_monitor`) into the
+foreground: while a turn or review is busy, observed X11/XInput2 physical key/button/
+scroll or three pointer moves within 250 ms stops the turn through `stop_inner` (bumps
+epoch, cancels approval, clears marks, resets parser); two Escape presses within 1 s
+stop everything even when idle; agent-injected XTest events tagged `EVENT_TAG` are
+ignored; monitor `Stop`/disconnect fails closed as Escape twice; local bar/review UI
+interactions have a 150 ms foreground grace (review-pending input does not interrupt
+itself) so Allow once/Stop do not cancel themselves. Remaining target: live physical
+input/focus/no-steal smoke on COSMIC and Wayland GlobalShortcuts binding (compositor
+shortcut → `sky --stop` IPC remains) (`OQ-AGENT-1`, `A-TAKEOVER`). After a mutating
+batch, wait a short settle interval (~60 ms) before the fresh verification frame so
+repaint/compositor updates are visible.
 
 ## R-AGENT-7 Production integration rule
 
@@ -106,5 +115,6 @@ its dedicated worker and dispatch UI/voice/IPC turns through it. `sky-app` must 
 raw prompts via its own HTTP client, must not use a second turn/guard loop, and must not
 advertise model/mic controls that are stubs. Model operations (download/load/stop,
 serialized) and speech (mic/ASR/TTS/barge-in) are wired through the same production path;
-TurnHost bar-overlap hide/restore is wired; remaining live smoke/key-focus takeover is
+TurnHost bar-overlap hide/restore and the global input monitor kill/input-wins path are
+wired; remaining live physical-input/focus smoke and Wayland-native stop shortcut are
 tracked in `STATE.md`/`docs/open-questions.md`.

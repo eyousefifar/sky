@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="260" viewBox="0 0 1600 260" fill="none" role="img" aria-label="sky — A local-first desktop copilot that acts when asked — and never watches.">
+  <defs>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.25" fill="#DAD2C2"/>
+    </pattern>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C96A2E" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#C96A2E" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#C96A2E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0F7C72" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0F7C72" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1600" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B4531F" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#B4531F" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#0F7C72" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="260" fill="#F5F1E8"/>
+  <rect x="0" y="0" width="1120" height="260" fill="url(#dots)" opacity="0.75"/>
+  <rect x="1120" y="0" width="480" height="260" fill="#EFEADF"/>
+  <rect x="1120" y="0" width="480" height="260" fill="url(#dots)" opacity="0.5"/>
+  <line x1="1120" y1="0" x2="1120" y2="260" stroke="#D3CBBC" stroke-width="1"/>
+  <circle cx="1335" cy="130" r="250" fill="url(#glow)"/>
+  <circle cx="1335" cy="130" r="150" fill="url(#glow2)"/>
+
+  <g>
+    <rect x="72" y="48" width="9" height="9" fill="#B4531F"/>
+    <text x="94" y="58" font-family="'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="500" fill="#B4531F" letter-spacing="3.2">02 / DESKTOP COPILOT</text>
+    <text x="70" y="133" font-family="'Fira Sans', system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="66" font-weight="700" fill="#111820" letter-spacing="0.2">sky</text>
+    <text x="72" y="180" font-family="'Fira Sans', system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="400" fill="#55616E">A local-first desktop copilot that acts when asked — and never watches.</text>
+    <text x="72" y="222" font-family="'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#8B8F8A" letter-spacing="2.2">RUST  ·  GPUI  ·  LOCAL MODELS</text>
+  </g>
+
+  <g transform="translate(1150,45)">
+    
+    <!-- corner brackets -->
+    <path d="M 6 46 V 22 Q 6 14 14 14 H 40" stroke="#8B8F8A" stroke-width="2" fill="none"/>
+    <path d="M 340 14 H 366 Q 374 14 374 22 V 46" stroke="#8B8F8A" stroke-width="2" fill="none"/>
+    <path d="M 6 124 V 148 Q 6 156 14 156 H 40" stroke="#8B8F8A" stroke-width="2" fill="none"/>
+    <path d="M 340 156 H 366 Q 374 156 374 148 V 124" stroke="#8B8F8A" stroke-width="2" fill="none"/>
+    <!-- prompt pill -->
+    <rect x="26" y="56" width="254" height="58" rx="29" fill="#FBF9F3" stroke="#55616E" stroke-width="1.8"/>
+    <path d="M 50 76 L 62 85 L 50 94" stroke="#B4531F" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <text x="76" y="92" font-family="'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="20" fill="#111820" letter-spacing="0.5">ask sky</text>
+    <rect x="172" y="72" width="10" height="26" rx="2" fill="#B4531F" opacity="0.85"/>
+    <!-- target reticle -->
+    <circle cx="330" cy="86" r="26" stroke="#0F7C72" stroke-width="1.8" fill="none"/>
+    <circle cx="330" cy="86" r="12" stroke="#0F7C72" stroke-width="1.8" fill="none" opacity="0.65"/>
+    <circle cx="330" cy="86" r="3.5" fill="#B4531F"/>
+    <line x1="330" y1="48" x2="330" y2="64" stroke="#0F7C72" stroke-width="1.8"/>
+    <line x1="330" y1="108" x2="330" y2="124" stroke="#0F7C72" stroke-width="1.8"/>
+    <line x1="296" y1="86" x2="308" y2="86" stroke="#0F7C72" stroke-width="1.8"/>
+    <!-- cursor -->
+    <path d="M 168 124 L 168 148 L 175 142 L 180 153 L 185 151 L 180 140 L 189 139 Z" fill="#B4531F" stroke="#FBF9F3" stroke-width="1.5"/>
+  </g>
+
+  <rect x="0" y="256" width="1600" height="4" fill="url(#bar)"/>
+  <rect x="0" y="259" width="1600" height="1" fill="#D3CBBC" opacity="0.7"/>
+</svg>

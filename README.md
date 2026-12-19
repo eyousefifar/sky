@@ -1,100 +1,82 @@
-# sky — local-first desktop copilot
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/light.svg">
+    <img alt="sky — A local-first desktop copilot that acts when asked and never watches." src="docs/assets/readme/dark.svg" width="100%">
+  </picture>
+</p>
 
-A native **Rust + GPUI** desktop copilot for Linux (COSMIC Wayland / X11 fallback) and
-macOS. It is **active, not proactive**: you invoke it (hotkey/CLI/IPC, push-to-talk, or
-typed input); it never listens or watches the screen in the background. Everything runs
-locally by default, with no account, API key, or cloud dependency.
+**A native Rust + GPUI desktop copilot for Linux (COSMIC Wayland, X11 fallback) and macOS.** It is **active, not proactive**: you invoke it by hotkey, push-to-talk, CLI, or typed input. It never listens or captures the screen in the background.
 
-Working name: **sky** (placeholder). Opensky is a read-only reference; hinata is retired
-prior art. Both remain untouched.
+Everything runs locally by default — no account, no API key, no cloud dependency. Working name: **sky** (placeholder). Opensky was a read-only reference; Hinata is retired prior art.
+
+## What makes it different
+
+- **Active, never proactive.** No wake word, no ambient listening, no unsolicited suggestions.
+- **Fast path first.** Deterministic commands (open, click, type, scroll, focus, media, record) run with zero model calls and zero screenshots. Only the explicit `screenshot` / `copy_region` commands capture.
+- **Typed actions, never shell.** The model receives a closed 14-action schema. It never gets shell, web, SQL, or credentials. Risky actions wait for local approval.
+- **Screen content is untrusted.** A fresh-frame verify pass runs after actions; repeated mutating sequences are guarded.
+- **Human interrupt wins.** A global input monitor (X11/XInput2 or macOS) preempts with real user input; Esc twice within one second is the KillSwitch.
+- **Plain Rust + GPUI.** No WebView, no Electron, no JS frontend. English and Persian (RTL) UI out of the box.
+- **Local models with pinned identity.** Model downloads verify exact size and SHA-256, serve over loopback, and swap cleanly.
 
 ## Status
 
-Current verified state and measured numbers live only in [`STATE.md`](STATE.md). Summary
-at last update (Wave 3): workspace with 7 crates builds/tests cleanly; production app
-routes through one Agent with model download/load/stop + dynamic endpoint, mic/ASR/TTS/
-barge-in wiring, EN/FA RTL UI + GPUI headless tests, TurnHost bar overlap, Linux portal +
-AT-SPI backends, macOS native backend (compile-checked, hardware runtime pending), live
-pointing 7/7 and live fixture task loop 10/10; Wave 4 final corpus/audit/package smoke is
-in progress. See `ROADMAP.md`/`STATE.md`.
+Current verified state and measured numbers live in [`STATE.md`](STATE.md). At the last update (2026-12-19):
 
-## Read in this order
+- Workspace of 7 crates builds and tests cleanly: **409 tests pass, 0 fail, 13 ignored** (default); **93** pass with `test-support`.
+- Waves 1–4 implementation and verification are complete for the reference machine's available hardware and services: agent pipeline, speech/barge-in, EN/FA RTL UI, Linux X11/AT-SPI + portal backends, macOS backend (compile-checked), global input monitor and KillSwitch, model supervisor, and deterministic eval harness.
+- Remaining items are external/hardware/quality gates tracked in [`docs/open-questions.md`](docs/open-questions.md). Work order: [`ROADMAP.md`](ROADMAP.md).
 
-1. [`AGENTS.md`](AGENTS.md) — binding working rules, commands, and definition of done.
-2. [`GOAL.md`](GOAL.md) — mission, product principles, hard constraints, v1 outcomes.
-3. [`STATE.md`](STATE.md) — factual snapshot now (implemented / stubs / measured / gaps).
-4. [`ROADMAP.md`](ROADMAP.md) — vertical slices with exact verification commands.
-5. [`docs/architecture.md`](docs/architecture.md) — topology, crate boundaries, flow,
-   threading/cancellation invariants.
-6. Contracts (normative):
-   - [`docs/contracts/core.md`](docs/contracts/core.md) — actions, parser, state machine,
-     session epoch, settings, fast-path trust.
-   - [`docs/contracts/platform.md`](docs/contracts/platform.md) — geometry, driver trait,
-     capture/input, control map, takeover, IPC, permissions.
-   - [`docs/contracts/model.md`](docs/contracts/model.md) — manifest schema, serving,
-     `ChatModel`, supervisor, prompt/observation boundary.
-   - [`docs/contracts/speech.md`](docs/contracts/speech.md) — PCM blocks, endpointer, ASR,
-     TTS router, barge-in, engine adapters.
-   - [`docs/contracts/agent.md`](docs/contracts/agent.md) — single Agent turn pipeline,
-     guard/approval, takeover/bar-overlap hooks, production integration rule.
-7. [`docs/acceptance.md`](docs/acceptance.md) — canonical metrics, clocks, gates, targets.
-8. [`docs/open-questions.md`](docs/open-questions.md) — unresolved/provisional items with
-   decision gates.
-9. [`docs/ux.md`](docs/ux.md) — observable UI surfaces, states, keyboard, copy, RTL.
-10. [`docs/testing.md`](docs/testing.md) — test pyramid, fake contracts, eval/benchmark
-    protocol.
-11. [`docs/setup.md`](docs/setup.md) — reproducible dev setup, deps, model download.
-12. [`docs/decisions.md`](docs/decisions.md) — locked decisions register.
-13. [`models.toml`](models.toml) — active machine-readable model/speech profiles.
-14. [`docs/reference/`](docs/reference/README.md) — **non-normative** evidence archive.
+## Crates
 
-A fact lives in exactly one document. If two files disagree, the one higher in the
-ownership order above (contracts/acceptance > architecture > roadmap/reference) wins, and
-the disagreement is a bug to fix.
+| Crate | Owns |
+| --- | --- |
+| `sky-core` | Action schema + validation, EN/FA input parser, session epoch, `models.toml`, settings |
+| `sky-platform` | Geometry, `PlatformDriver`, Linux X11/AT-SPI/portal, macOS backend, IPC, control map, takeover, global input monitor |
+| `sky-model` | `ChatModel`, loopback provider, llama-server supervisor, manifest checks, model downloads |
+| `sky-speech` | PCM/WAV, endpointer, ASR/TTS adapters and router, barge-in queue, mic/playback |
+| `sky-agent` | Router, prompt source, guard/approval, single-turn agent loop, model adapter |
+| `sky-app` | GPUI binary `sky`, UI state, services, CLI/IPC, i18n/RTL, headless UI tests |
+| `sky-eval` | Deterministic eval harness: commands, injection, pointing, voice, tasks |
 
-## Commands
+## Quickstart
 
 ```bash
-scripts/verify.sh          # fmt + clippy + tests + evals (writes eval/results/)
-scripts/check-docs.sh      # docs links, manifest schema, ID/term checks
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+scripts/setup.sh --check      # validate toolchain + Linux build deps (see docs/setup.md)
+scripts/verify.sh             # fmt + clippy + tests + evals (writes eval/results/)
+scripts/check-docs.sh         # docs links, manifest schema, ID/term checks
+
+cargo run -p sky-app --bin sky    # launch the app (GPUI)
 cargo run -q -p sky-eval -- commands
-cargo run -q -p sky-eval -- injection
-cargo run -q -p sky-eval -- voice
-cargo run -q -p sky-eval -- label --iterations 20
-cargo run -q -p sky-eval -- tasks
-cargo run -q -p sky-eval -- pointing --server-url http://127.0.0.1:PORT/v1 --model lfm3-vl-2b
-cargo run -p sky-app --bin sky   # app (GPUI; Linux deps may need setup)
 cargo run -p sky-platform --example sky-probe
 ```
+
+Full setup, model download, and environment details are in [`docs/setup.md`](docs/setup.md).
 
 ## Repository layout
 
 ```
-crates/
-  sky-core/       actions, validation, parser, session, models.toml + settings
-  sky-platform/   geometry, PlatformDriver, X11/Linux portal+AT-SPI, macOS backend, IPC, control map
-  sky-model/      ChatModel, loopback provider, llama-server supervisor, downloads
-  sky-speech/     PCM, endpointer, ASR/TTS traits + adapters, pipeline, barge-in queue
-  sky-agent/      router, prompt source, guard, agent loop, model adapter
-  sky-app/        GPUI binary `sky`, UI state, services, CLI/IPC
-  sky-eval/       deterministic benchmark/eval harness
-docs/             contracts, acceptance, open questions, UX, testing, reference archive
-eval/             command/pointing/speech/injection fixtures + results/
-scripts/          verify.sh, check-docs.sh
-models.toml       active model/speech profiles (validated by docs check + tests)
-upstream-opensky/ read-only MIT reference; do not edit
+crates/           workspace crates (see table above)
+docs/             contracts, acceptance gates, UX, testing, setup, decisions
+eval/             command/pointing/speech/injection fixtures + results
+scripts/          verify.sh, check-docs.sh, setup-linux-deps.sh
+models.toml       active model/speech profiles (validated by tests)
+packaging/        licenses and packaging notes
+STATE.md          factual snapshot: works / stubs / measured / gaps
+ROADMAP.md        vertical slices and exact verification commands
+GOAL.md           mission, principles, hard constraints
 ```
 
-## Ground rules (details in `AGENTS.md`)
+## Ground rules
 
-- Local-first; active, not proactive; no wake word; no background mic/screen capture.
-- Fast path before model: deterministic commands use zero model calls and zero screenshots
-  (only the explicit `screenshot`/`copy_region` fast-path command may capture; `record`
-  requires `record_enabled`).
-- Rust + GPUI only; no WebView/Electron/JS frontend.
-- Model gets a typed action schema, never shell/web/SQL/credentials; risky model actions
-  require local approval; screen content is untrusted.
-- No model weights or secrets in git. Do not edit `upstream-opensky/` or `../hinata/`.
+- Local-first; active, not proactive; no wake word; no background mic or screen capture.
+- Fast path before model; Rust + GPUI only.
+- No model weights or secrets in git; `upstream-opensky/` is reference only and never edited.
+- Every fact lives in one document. Contracts and acceptance outrank architecture, which outranks roadmap and reference notes.
+
+Read [`AGENTS.md`](AGENTS.md) for the binding working rules, then [`GOAL.md`](GOAL.md), [`STATE.md`](STATE.md), and [`docs/architecture.md`](docs/architecture.md).
+
+## License
+
+MIT. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for third-party components and model licenses. Weights are never bundled or committed.

@@ -73,8 +73,12 @@ One pending `PendingAction { id, action, summary, created_ms, expires_ms, window
 cancels pending on change. `expire(now)` drops expired. `approve_once(id, now)` validates
 id/timeout and consumes exactly once; `cancel_pending(id?)`; `decide(id, decision, now)`
 maps AllowOnce/Cancel/Timeout. Auto-approval list and needs_review are in `R-CORE-5`.
-`action_summary` produces human-readable review line (no control chars, bounded text).
-Guard timeout default 45 s (`DEFAULT_APPROVAL_TIMEOUT_MS`).
+`action_summary` produces a human-readable review line (control characters collapsed, bounded text; truncated text states `(+N chars)` so hidden continuation is visible).
+Guard timeout default 45 s (`DEFAULT_APPROVAL_TIMEOUT_MS`). Production
+`WorkerApprover` (`sky-app/src/services/turns.rs`) polls `driver.active_window()` every
+~75 ms outside the approval gate lock while blocked; if the `{app}:{title}` key differs
+from `PendingAction.window`, the pending approval is cancelled promptly (`reason=
+window_changed` logged, no action executed).
 
 ## R-AGENT-5 Prompt/hints/observation
 

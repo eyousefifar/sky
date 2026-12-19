@@ -11,6 +11,7 @@ use crate::state::settings_state::{
 use crate::state::{BarPhase, ReviewFocus};
 use crate::store::{AppStore, ViewMode, ONBOARDING_STEPS, SETTINGS_ROW_BACK};
 use crate::ui::actions::*;
+use crate::ui::icons;
 use crate::ui::input_element::TextElement;
 use crate::ui::theme::Theme;
 use crate::ui::window::WindowState;
@@ -648,20 +649,12 @@ impl SkyRoot {
             .role(gpui::Role::Button)
             .aria_label(i18n::drag_window(lang))
             .size(px(26.))
-            .rounded_full()
-            .bg(theme.accent)
             .flex()
             .items_center()
             .justify_center()
             .cursor(gpui::CursorStyle::OpenHand)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_drag_mouse_down))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.accent_text)
-                    .child("s"),
-            );
+            .child(icons::brand_mark(theme, 26.0));
 
         let input_area = div()
             .id("sky-input")
@@ -696,17 +689,23 @@ impl SkyRoot {
         } else {
             i18n::send(lang)
         };
+        let send_arrow = if rtl_ui { "←" } else { "→" };
         let send_glyph = if review_pending {
             "×"
         } else if busy {
-            "■"
+            ""
         } else {
-            "→"
+            send_arrow
         };
         let send_bg = if busy || review_pending {
             theme.danger
         } else {
             theme.accent
+        };
+        let send_fg = if busy || review_pending {
+            theme.danger_text
+        } else {
+            theme.accent_text
         };
         let send_shortcut = if review_pending || busy {
             i18n::keyboard_shortcut_escape(lang)
@@ -725,17 +724,20 @@ impl SkyRoot {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.9))
+            .hover(|s| s.opacity(0.88))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.on_send_or_stop(window, cx);
             }))
-            .child(
+            .child(if busy && !review_pending {
+                icons::stop_square(send_fg, 8.0)
+            } else {
                 div()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.accent_text)
-                    .child(send_glyph),
-            );
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(send_fg)
+                    .child(send_glyph)
+                    .into_any_element()
+            });
 
         let mic_label = if !mic_available {
             i18n::microphone_unavailable(lang)
@@ -755,7 +757,7 @@ impl SkyRoot {
             })
             .size(px(28.))
             .rounded_full()
-            .when(listening, |el| el.bg(theme.accent))
+            .when(listening, |el| el.bg(theme.accent_2))
             .flex()
             .items_center()
             .justify_center()
@@ -764,21 +766,20 @@ impl SkyRoot {
             } else {
                 CursorStyle::OperationNotAllowed
             })
-            .opacity(if mic_available { 1.0 } else { 0.45 })
+            .opacity(if mic_available { 1.0 } else { 0.4 })
             .when(mic_available && !listening, |el| {
-                el.hover(|s| s.bg(theme.hover))
+                el.hover(|s| s.bg(theme.surface_raised))
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mic_click))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(if listening {
-                        theme.accent_text
-                    } else {
-                        theme.muted
-                    })
-                    .child(if listening { "●" } else { "◉" }),
-            );
+            .child(if listening {
+                icons::stop_square(theme.accent_2_text, 8.0)
+            } else {
+                icons::mic_icon(if mic_available {
+                    theme.text
+                } else {
+                    theme.subtle
+                })
+            });
 
         let gear_button = div()
             .id("sky-gear")
@@ -791,9 +792,9 @@ impl SkyRoot {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(theme.hover))
+            .hover(|s| s.bg(theme.surface_raised))
             .on_click(cx.listener(Self::on_gear_click))
-            .child(div().text_size(px(14.)).text_color(theme.muted).child("⚙"));
+            .child(icons::sliders_icon(theme, theme.muted));
 
         let row = div()
             .id("sky-row")
@@ -801,6 +802,7 @@ impl SkyRoot {
             .items_center()
             .h(px(32.))
             .gap_2()
+            .px(px(2.))
             .when(rtl_ui, |el| el.flex_row_reverse())
             .child(logo)
             .child(input_area)
@@ -828,6 +830,7 @@ impl SkyRoot {
             _ => theme.muted,
         };
         let status_aria = format!("{status_left} · {chip}");
+        let chip_color = if offline { theme.amber } else { theme.accent_2 };
         let status_line = div()
             .id("sky-status")
             .role(gpui::Role::Label)
@@ -848,9 +851,16 @@ impl SkyRoot {
             )
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(if offline { theme.amber } else { theme.muted })
-                    .child(format!("{}{}", if offline { "○ " } else { "● " }, chip)),
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icons::status_dot(chip_color, 5.0))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(if offline { theme.amber } else { theme.muted })
+                            .child(chip),
+                    ),
             );
 
         let border_color = if review_pending {
@@ -885,24 +895,34 @@ impl SkyRoot {
             {
                 let allow_focused = focus == ReviewFocus::AllowOnce;
                 let cancel_focused = focus == ReviewFocus::Cancel;
+                let allow_border = if allow_focused {
+                    theme.focus_ring
+                } else {
+                    theme.accent
+                };
+                let cancel_border = if cancel_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                };
                 let allow_btn = div()
                     .id("review-allow")
                     .role(gpui::Role::Button)
                     .aria_label(i18n::review_allow(lang))
                     .aria_keyshortcuts(i18n::keyboard_shortcut_enter(lang))
                     .px(px(10.))
-                    .h(px(28.))
-                    .rounded(px(10.))
+                    .h(px(26.))
+                    .rounded(px(8.))
                     .bg(theme.accent)
+                    .border_2()
+                    .border_color(allow_border)
                     .text_color(theme.accent_text)
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(allow_focused, |el| {
-                        el.border_2().border_color(theme.focus_ring)
-                    })
+                    .hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.store.update(cx, |s, cx| {
                             s.review.set_focus(ReviewFocus::AllowOnce);
@@ -917,17 +937,18 @@ impl SkyRoot {
                     .aria_label(i18n::review_cancel(lang))
                     .aria_keyshortcuts(i18n::keyboard_shortcut_escape(lang))
                     .px(px(10.))
-                    .h(px(28.))
-                    .rounded(px(10.))
-                    .bg(theme.surface_alt)
+                    .h(px(26.))
+                    .rounded(px(8.))
+                    .bg(theme.surface)
+                    .border_2()
+                    .border_color(cancel_border)
                     .text_color(theme.text)
-                    .text_size(px(12.))
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(cancel_focused, |el| {
-                        el.border_2().border_color(theme.focus_ring)
-                    })
+                    .hover(|s| s.bg(theme.surface_raised))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.store.update(cx, |s, cx| {
                             s.review.set_focus(ReviewFocus::Cancel);
@@ -944,40 +965,63 @@ impl SkyRoot {
                     .aria_label(i18n::review_title(lang))
                     .aria_description(format!("{summary} · {window_line}"))
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px(px(4.))
-                    .pt(px(2.))
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .items_start()
+                    .gap_2()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(12.))
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .when(rtl_ui, |el| el.flex_row_reverse())
                     .when(rtl_ui, |el| el.text_right())
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(theme.amber)
-                            .when(is_rtl_text(&review_heading), |el| el.text_right())
-                            .child(review_heading),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.text)
-                            .line_clamp(2)
-                            .when(is_rtl_text(&summary), |el| el.text_right())
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(theme.muted)
-                            .when(is_rtl_text(&window_line), |el| el.text_right())
-                            .child(window_line),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .when(rtl_ui, |el| el.flex_row_reverse())
+                                    .child(icons::status_dot(theme.accent, 5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.accent)
+                                            .child(review_heading),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .line_height(px(16.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .line_clamp(2)
+                                    .when(is_rtl_text(&summary), |el| el.text_right())
+                                    .child(summary),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.muted)
+                                    .line_clamp(1)
+                                    .when(is_rtl_text(&window_line), |el| el.text_right())
+                                    .child(window_line),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
-                            .gap_2()
-                            .mt(px(2.))
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
                             .when(rtl_ui, |el| el.flex_row_reverse())
                             .child(allow_btn)
                             .child(cancel_btn),
@@ -990,13 +1034,25 @@ impl SkyRoot {
                     .flex()
                     .items_start()
                     .gap_2()
-                    .px(px(4.))
-                    .pt(px(2.))
-                    .border_t_1()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(12.))
+                    .bg(theme.surface_alt)
+                    .border_1()
                     .border_color(theme.border)
                     .child(
                         div()
+                            .flex_none()
+                            .w(px(2.))
+                            .h(px(28.))
+                            .rounded_full()
+                            .bg(theme.accent_2),
+                    )
+                    .child(
+                        div()
                             .flex_1()
+                            .min_w(px(0.))
+                            .pt(px(1.))
                             .text_size(px(12.5))
                             .line_height(px(17.))
                             .text_color(theme.text)
@@ -1011,15 +1067,16 @@ impl SkyRoot {
                             .role(gpui::Role::Button)
                             .aria_label(i18n::dismiss(lang))
                             .aria_keyshortcuts(i18n::keyboard_shortcut_escape(lang))
-                            .size(px(22.))
+                            .size(px(24.))
                             .rounded_full()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme.hover))
+                            .hover(|s| s.bg(theme.surface_raised))
                             .on_click(cx.listener(Self::on_answer_dismiss))
-                            .child(div().text_size(px(12.)).text_color(theme.muted).child("×")),
+                            .child(div().text_size(px(13.)).text_color(theme.muted).child("×")),
                     )
                     .into_any_element()
             } else {
@@ -1031,13 +1088,16 @@ impl SkyRoot {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .px(px(4.))
-                    .pt(px(2.))
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(12.))
+                    .bg(theme.danger_soft)
+                    .border_1()
+                    .border_color(theme.danger)
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.))
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(theme.danger)
@@ -1055,12 +1115,17 @@ impl SkyRoot {
                                 .px(px(8.))
                                 .h(px(24.))
                                 .rounded(px(8.))
-                                .bg(theme.surface_alt)
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border_strong)
                                 .text_size(px(11.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .cursor_pointer()
+                                .hover(|s| s.bg(theme.surface_raised))
                                 .on_click(cx.listener(Self::on_gear_click))
                                 .child(i18n::settings(lang)),
                         )
@@ -1134,22 +1199,51 @@ impl SkyRoot {
                 Toggled::False
             });
         }
+        let trailing: AnyElement = if let Some(on) = toggled {
+            let track = if on {
+                theme.accent
+            } else {
+                theme.border_strong
+            };
+            let knob = if on { theme.accent_text } else { theme.surface };
+            div()
+                .w(px(26.))
+                .h(px(14.))
+                .p(px(2.))
+                .rounded_full()
+                .bg(track)
+                .flex()
+                .items_center()
+                .when(on, |el| el.justify_end())
+                .when(!on, |el| el.justify_start())
+                .child(div().size(px(10.)).rounded_full().bg(knob))
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.muted)
+                .child(value)
+                .into_any_element()
+        };
         let row = row
             .flex()
             .items_center()
             .justify_between()
+            .gap_2()
             .when(rtl, |el| el.flex_row_reverse())
-            .h(px(27.))
-            .px(px(8.))
-            .rounded(px(8.))
+            .h(px(28.))
+            .px(px(9.))
+            .rounded(px(9.))
             .border_1()
             .border_color(if focused {
                 theme.focus_ring
             } else {
                 rgba(0x00000000)
             })
-            .when(focused, |el| el.bg(theme.hover))
+            .when(focused, |el| el.bg(theme.surface_raised))
             .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_raised))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.store.update(cx, |s, cx| s.settings_click_row(idx, cx));
                 this.sync_layout(window, cx);
@@ -1160,12 +1254,7 @@ impl SkyRoot {
                     .text_color(theme.text)
                     .child(label),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(value),
-            );
+            .child(trailing);
         row.into_any_element()
     }
 
@@ -1195,13 +1284,21 @@ impl SkyRoot {
             .when(rtl, |el| el.flex_row_reverse())
             .child(
                 div()
-                    .id("settings-heading")
-                    .role(gpui::Role::Heading)
-                    .aria_label(i18n::settings_heading(lang))
-                    .text_size(px(18.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(i18n::settings_heading(lang)),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |el| el.flex_row_reverse())
+                    .child(icons::brand_mark(theme, 24.0))
+                    .child(
+                        div()
+                            .id("settings-heading")
+                            .role(gpui::Role::Heading)
+                            .aria_label(i18n::settings_heading(lang))
+                            .text_size(px(19.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(i18n::settings_heading(lang)),
+                    ),
             )
             .child(
                 div()
@@ -1210,16 +1307,19 @@ impl SkyRoot {
                     .aria_label(i18n::settings_close(lang))
                     .size(px(28.))
                     .rounded_full()
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.hover))
+                    .hover(|s| s.bg(theme.surface_raised))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.store.update(cx, |s, cx| s.close_settings(cx));
                         this.sync_layout(window, cx);
                     }))
-                    .child(div().text_size(px(16.)).text_color(theme.muted).child("×")),
+                    .child(div().text_size(px(15.)).text_color(theme.text).child("×")),
             );
 
         let info_row = |label: String, value: String, theme: Theme| -> AnyElement {
@@ -1286,9 +1386,9 @@ impl SkyRoot {
                 .id("settings-profile-summary")
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(5.))
                 .p(px(10.))
-                .rounded(px(10.))
+                .rounded(px(12.))
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
@@ -1343,7 +1443,12 @@ impl SkyRoot {
         let rows = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded(px(13.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
             .child(self.settings_row(
                 0,
                 i18n::row_model_profile(lang).into(),
@@ -1454,6 +1559,7 @@ impl SkyRoot {
             .rounded(px(8.))
             .bg(theme.accent)
             .text_color(theme.accent_text)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_size(px(11.5))
             .flex()
             .items_center()
@@ -1482,6 +1588,7 @@ impl SkyRoot {
             .border_1()
             .border_color(theme.border)
             .text_color(theme.text)
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_size(px(11.5))
             .flex()
             .items_center()
@@ -1513,6 +1620,7 @@ impl SkyRoot {
             .border_1()
             .border_color(theme.border)
             .text_color(theme.text)
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_size(px(11.5))
             .flex()
             .items_center()
@@ -1542,16 +1650,16 @@ impl SkyRoot {
             .items_center()
             .justify_between()
             .when(rtl, |el| el.flex_row_reverse())
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(px(8.))
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px(10.))
+            .bg(theme.surface)
             .border_1()
             .border_color(if focus == 8 {
                 theme.focus_ring
             } else {
-                rgba(0x00000000)
+                theme.border
             })
-            .when(focus == 8, |el| el.bg(theme.hover))
             .child(
                 div()
                     .text_size(px(12.))
@@ -1573,16 +1681,16 @@ impl SkyRoot {
             .id("settings-speech")
             .flex()
             .flex_col()
-            .gap_1()
-            .p(px(8.))
-            .rounded(px(10.))
+            .gap(px(5.))
+            .p(px(9.))
+            .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n::speech_heading(lang)),
             )
@@ -1639,16 +1747,16 @@ impl SkyRoot {
             .id("settings-permissions")
             .flex()
             .flex_col()
-            .gap_1()
-            .p(px(8.))
-            .rounded(px(10.))
+            .gap(px(5.))
+            .p(px(9.))
+            .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n::permissions_heading(lang)),
             )
@@ -1686,16 +1794,16 @@ impl SkyRoot {
             .id("settings-privacy")
             .flex()
             .flex_col()
-            .gap_1()
-            .p(px(8.))
-            .rounded(px(10.))
+            .gap(px(5.))
+            .p(px(9.))
+            .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n::privacy_heading(lang)),
             )
@@ -1710,16 +1818,16 @@ impl SkyRoot {
             .id("settings-about")
             .flex()
             .flex_col()
-            .gap_1()
-            .p(px(8.))
-            .rounded(px(10.))
+            .gap(px(5.))
+            .p(px(9.))
+            .rounded(px(12.))
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(i18n::about_heading(lang)),
             )
@@ -1772,7 +1880,7 @@ impl SkyRoot {
             .on_action(cx.listener(Self::settings_activate))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(8.))
             .p(px(14.))
             .bg(theme.surface_alt)
             .text_color(theme.text)
@@ -1850,26 +1958,38 @@ impl SkyRoot {
             .id(id)
             .role(gpui::Role::Button)
             .aria_label(label.clone())
-            .px(px(12.))
-            .h(px(30.))
-            .rounded(px(10.))
+            .px(px(14.))
+            .h(px(32.))
+            .rounded(px(9.))
             .when(primary, |el| {
                 el.bg(theme.accent)
                     .text_color(theme.accent_text)
                     .border_1()
-                    .border_color(theme.focus_ring)
+                    .border_color(theme.accent)
             })
             .when(!primary, |el| {
                 el.bg(theme.surface)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(theme.border_strong)
                     .text_color(theme.text)
             })
             .text_size(px(12.))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .font_weight(if primary {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::MEDIUM
+            })
             .flex()
             .items_center()
-            .when(enabled, |el| el.cursor_pointer().hover(|s| s.opacity(0.9)))
+            .when(enabled, |el| {
+                el.cursor_pointer().hover(|s| {
+                    if primary {
+                        s.opacity(0.9)
+                    } else {
+                        s.bg(theme.surface_raised)
+                    }
+                })
+            })
             .when(!enabled, |el| {
                 el.opacity(0.45).cursor(CursorStyle::OperationNotAllowed)
             })
@@ -1893,6 +2013,21 @@ impl SkyRoot {
         let operation = store.model_operation.clone();
         let model_ops_available = store.model_operations_available();
 
+        let progress = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .children((0..ONBOARDING_STEPS).map(|i| {
+                let w = if i == step { 18.0 } else { 6.0 };
+                let color = if i == step {
+                    theme.accent
+                } else if i < step {
+                    theme.accent_2
+                } else {
+                    theme.border_strong
+                };
+                div().w(px(w)).h(px(3.)).rounded_full().bg(color)
+            }));
         let header = div()
             .flex()
             .items_center()
@@ -1900,16 +2035,25 @@ impl SkyRoot {
             .when(rtl, |el| el.flex_row_reverse())
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(i18n::step_label(lang, step + 1, ONBOARDING_STEPS)),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(rtl, |el| el.flex_row_reverse())
+                    .child(progress)
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.muted)
+                            .child(i18n::step_label(lang, step + 1, ONBOARDING_STEPS)),
+                    ),
             )
             .child(
                 div()
                     .id("onboarding-skip-top")
                     .role(gpui::Role::Button)
                     .aria_label(i18n::onboarding_skip_label(lang))
-                    .px(px(8.))
+                    .px(px(9.))
                     .h(px(24.))
                     .rounded(px(8.))
                     .text_size(px(11.))
@@ -1917,7 +2061,7 @@ impl SkyRoot {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.hover))
+                    .hover(|s| s.bg(theme.surface_raised))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.store.update(cx, |s, cx| s.onboarding_skip(cx));
                         this.sync_layout(window, cx);
@@ -1927,21 +2071,53 @@ impl SkyRoot {
 
         let content: AnyElement = match step {
             0 => {
+                let feature = |dot_color, text: String| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .when(rtl, |el| el.flex_row_reverse())
+                        .child(
+                            div()
+                                .flex_none()
+                                .mt(px(5.5))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(dot_color),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .line_height(px(17.))
+                                .text_color(theme.text)
+                                .child(text),
+                        )
+                };
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
                     .flex_1()
                     .child(
                         div()
-                            .text_size(px(28.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text)
-                            .child("sky"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(rtl, |el| el.flex_row_reverse())
+                            .child(icons::brand_mark(theme, 42.0))
+                            .child(
+                                div()
+                                    .text_size(px(30.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.text)
+                                    .child("sky"),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .child(i18n::onboarding_welcome_title(lang)),
                     )
@@ -1949,30 +2125,24 @@ impl SkyRoot {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap(px(7.))
                             .p(px(12.))
-                            .rounded(px(12.))
+                            .rounded(px(14.))
                             .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border)
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.text)
-                                    .child(i18n::onboarding_welcome_local(lang)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.text)
-                                    .child(i18n::onboarding_welcome_active(lang)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.text)
-                                    .child(i18n::onboarding_welcome_offline(lang)),
-                            ),
+                            .child(feature(
+                                theme.accent,
+                                i18n::onboarding_welcome_local(lang).to_string(),
+                            ))
+                            .child(feature(
+                                theme.accent_2,
+                                i18n::onboarding_welcome_active(lang).to_string(),
+                            ))
+                            .child(feature(
+                                theme.subtle,
+                                i18n::onboarding_welcome_offline(lang).to_string(),
+                            )),
                     )
                     .child(div().flex().gap_2().mt_auto().child(
                         self.onboarding_button_with_enabled(
@@ -1998,7 +2168,7 @@ impl SkyRoot {
             1 => {
                 let perm_row = |name: &str, state: sky_platform::PermissionState| -> AnyElement {
                     let color = match state {
-                        sky_platform::PermissionState::Granted => theme.accent,
+                        sky_platform::PermissionState::Granted => theme.accent_2,
                         sky_platform::PermissionState::Denied => theme.danger,
                         sky_platform::PermissionState::NotRequired => theme.muted,
                         sky_platform::PermissionState::Unknown => theme.amber,
@@ -2007,16 +2177,26 @@ impl SkyRoot {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .when(rtl, |el| el.flex_row_reverse())
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(name.to_string()),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(rtl, |el| el.flex_row_reverse())
+                                .child(icons::status_dot(color, 5.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text)
+                                        .child(name.to_string()),
+                                ),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(color)
                                 .child(permission_state_label(lang, state)),
                         )
@@ -2032,7 +2212,7 @@ impl SkyRoot {
                             .id("onboarding-heading-a")
                             .role(gpui::Role::Heading)
                             .aria_label(i18n::onboarding_permissions_heading(lang))
-                            .text_size(px(18.))
+                            .text_size(px(20.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(i18n::onboarding_permissions_heading(lang)),
@@ -2041,9 +2221,9 @@ impl SkyRoot {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap(px(7.))
                             .p(px(12.))
-                            .rounded(px(12.))
+                            .rounded(px(14.))
                             .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border)
@@ -2128,16 +2308,16 @@ impl SkyRoot {
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(px(6.))
                         .p(px(12.))
-                        .rounded(px(12.))
+                        .rounded(px(14.))
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
                         .child(
                             div()
                                 .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(format!("{} — {}", summary.id, summary.intent)),
                         )
@@ -2179,7 +2359,7 @@ impl SkyRoot {
                             .id("onboarding-heading-b")
                             .role(gpui::Role::Heading)
                             .aria_label(i18n::onboarding_model_heading(lang))
-                            .text_size(px(18.))
+                            .text_size(px(20.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(i18n::onboarding_model_heading(lang)),
@@ -2249,7 +2429,7 @@ impl SkyRoot {
                             .id("onboarding-heading-c")
                             .role(gpui::Role::Heading)
                             .aria_label(i18n::onboarding_commands_heading(lang))
-                            .text_size(px(18.))
+                            .text_size(px(20.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child(i18n::onboarding_commands_heading(lang)),
@@ -2278,16 +2458,22 @@ impl SkyRoot {
                             .border_1()
                             .border_color(theme.border)
                             .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text)
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme.hover))
+                            .hover(|s| s.bg(theme.surface_raised))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.store
                                     .update(cx, |s, cx| s.onboarding_try_command(cmd, cx));
                                 this.sync_layout(window, cx);
                             }))
                             .child(label)
-                            .child(div().text_size(px(12.)).text_color(theme.accent).child("→"))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(theme.accent)
+                                    .child(if rtl { "←" } else { "→" }),
+                            )
                     }))
                     .child(
                         div()

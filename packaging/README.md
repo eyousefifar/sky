@@ -6,6 +6,7 @@ bundled model weights, no bundled `llama-server`, and no bundled speech sidecars
 | Path | Purpose |
 |---|---|
 | `linux/sky.desktop` | XDG desktop entry (`Exec=sky`, `Icon=sky`, Utility/Accessibility) |
+| `linux/sky.svg` | Scalable app icon (`hicolor/scalable/apps/sky.svg`; matches in-app reticle mark) |
 | `macos/Info.plist` | macOS `.app` bundle metadata + TCC usage strings |
 | `licenses/` | Third-party model/sidecar notices and packaging obligations |
 | `../scripts/setup.sh` | Reproducible dev setup helper (deps check, release build, probe, download commands) |
@@ -23,13 +24,15 @@ scripts/setup.sh                          # checks deps, builds release, probe, 
 cargo build --release -p sky-app --bin sky
 install -Dm755 target/release/sky "$HOME/.local/bin/sky"
 install -Dm644 packaging/linux/sky.desktop "$HOME/.local/share/applications/sky.desktop"
+install -Dm644 packaging/linux/sky.svg "$HOME/.local/share/icons/hicolor/scalable/apps/sky.svg"
 install -Dm644 packaging/licenses/*.txt "$HOME/.local/share/doc/sky/licenses/"
 ```
 
-- `sky.desktop` expects `sky` on `PATH` and an icon named `sky` in the active icon theme
-  (e.g. `~/.local/share/icons/hicolor/256x256/apps/sky.png`). No icon file is committed
-  yet; create/install one when producing a release package, and optionally run
-  `update-desktop-database ~/.local/share/applications`.
+- `sky.desktop` expects `sky` on `PATH` and an icon named `sky` in the active icon theme.
+  `packaging/linux/sky.svg` installs to `hicolor/scalable/apps/sky.svg`; add raster
+  PNG/ICNS exports when producing a packaged release. Optionally run
+  `update-desktop-database ~/.local/share/applications` and
+  `gtk-update-icon-cache ~/.local/share/icons/hicolor`.
 - System packages put the binary in `/usr/bin/sky`, the desktop file in
   `/usr/share/applications/sky.desktop`, and notices in `/usr/share/doc/sky/licenses/`.
 - Python sidecars and `llama-server` are **not** part of the default package.

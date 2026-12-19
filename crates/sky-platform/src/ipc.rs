@@ -3,6 +3,7 @@
 
 use sky_core::SkyError;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +90,11 @@ impl IpcServer {
         }
         let listener = UnixListener::bind(&path)
             .map_err(|e| SkyError::Backend(format!("bind {}: {e}", path.display())))?;
+        // Owner-only IPC: on the /tmp fallback any local user could otherwise
+        // connect and toggle/hide/stop/quit the app. Private runtime dirs are
+        // already 0700, but tightening the socket makes the fallback safe too.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| SkyError::Backend(format!("chmod {}: {e}", path.display())))?;
         listener
             .set_nonblocking(true)
             .map_err(|e| SkyError::Backend(format!("nonblocking: {e}")))?;
@@ -237,6 +243,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sky-test.sock");
         let mut server = IpcServer::bind(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "IPC socket must be owner-only");
         assert_eq!(IpcClient::send(&path, IpcCommand::Ping).unwrap(), "pong");
         assert_eq!(IpcClient::send(&path, IpcCommand::Toggle).unwrap(), "ok");
         assert_eq!(

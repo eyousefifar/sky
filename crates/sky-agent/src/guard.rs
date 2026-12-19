@@ -232,16 +232,21 @@ pub fn is_fast_path_trusted(action: &Action) -> bool {
 /// Human-readable one-line summary for the local review sheet.
 pub fn action_summary(action: &Action) -> String {
     fn short(text: &str, max: usize) -> String {
+        // Control characters (including newlines) collapse to spaces so the
+        // approval line stays one line; when truncated, state how many
+        // characters are hidden instead of silently dropping the tail.
         let cleaned: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
         let cleaned = cleaned.trim();
-        if cleaned.chars().count() <= max {
+        let total = cleaned.chars().count();
+        if total <= max {
             cleaned.to_string()
         } else {
-            let mut out: String = cleaned.chars().take(max.saturating_sub(1)).collect();
+            let mut out: String = cleaned.chars().take(max).collect();
             out.push('…');
+            out.push_str(&format!(" (+{} chars)", total - max));
             out
         }
     }
@@ -509,7 +514,12 @@ mod tests {
         let long = action_summary(&Action::Type {
             text: "x".repeat(200),
         });
-        assert!(long.chars().count() <= 70);
-        assert!(long.ends_with('”'));
+        assert!(long.chars().count() <= 100, "{long}");
+        assert!(long.contains("(+140 chars)"), "{long}");
+        assert!(long.ends_with('”'), "{long}");
+        let typed = action_summary(&Action::Type {
+            text: "line one\nline two".into(),
+        });
+        assert_eq!(typed, "Type “line one line two”");
     }
 }

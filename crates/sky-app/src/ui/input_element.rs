@@ -4,9 +4,9 @@
 //! with attribution; simplified to a single-line input hosted by `SkyRoot`.
 
 use gpui::{
-    fill, point, px, relative, rgba, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextAlign,
-    TextRun, UnderlineStyle, Window,
+    fill, point, px, relative, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextAlign, TextRun,
+    UnderlineStyle, Window,
 };
 use sky_core::is_rtl_text;
 
@@ -139,7 +139,7 @@ impl Element for TextElement {
                         point(bounds.left() + start_x, bounds.top()),
                         point(bounds.left() + end_x, bounds.bottom()),
                     ),
-                    rgba(0x2F7BFF40),
+                    self.theme.selection,
                 )),
                 None,
             )

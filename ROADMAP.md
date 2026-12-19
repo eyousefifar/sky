@@ -18,10 +18,12 @@ TurnHost overlap, Freefall-derived X11/XInput2 global input monitor (Esc-twice k
 busy input-wins interrupt, XTest tagging, local-UI grace, fail-closed disconnect; live
 monitor-start smoke pass), safety tests, and live 10/10 fixture corpus landed (physical
 input/focus smoke + Wayland GlobalShortcuts pending); `S6` EN/FA/RTL UI + 18 GPUI
-headless tests landed (real
-screenshots/shaping/paint + non-owned English error strings + Vazirmatn pending);
-`S7` packaging/licenses/setup helper + 10-task/speech-live fixtures landed (release packaged
-smoke, human speech/ASR quality, final independent audits pending).
+headless tests + brand visual refresh landed (real screenshots/shaping/paint +
+non-owned English error strings + Vazirmatn pending); `S7` packaging/licenses/setup
+helper + 10-task/speech-live fixtures + SVG icon landed (release packaged smoke, human
+speech/ASR quality, final independent audits pending); `S8` model lab scaffold
+(`scripts/model_lab/`, GLM teacher verified) landed (Unsloth env, dataset, small-model
+bakeoff/training, Mac verification pending).
 
 ## Already landed foundation (do not rewrite from scratch)
 
@@ -230,8 +232,11 @@ tests pass; `STATE.md` records numbers/gaps.
   only; screenshots light/dark EN/FA; reduced motion.
 - Fix focus policy per `docs/ux.md`; bar overlap without focus steal; window position
   persistence. **Status:** EN/FA/RTL UI + 18 headless GPUI tests + focus rings/AccessKit +
-  reduced-motion sync + bar-overlap TurnHost landed; real COSMIC screenshots/shaping/paint,
-  remaining store/service English errors, and Vazirmatn decision remain.
+  reduced-motion sync + bar-overlap TurnHost landed; brand visual refresh (`D-018`:
+  README ink/paper/amber/teal tokens, reticle mark + SVG icon, custom flat icons, toggle
+  pills, review/answer/error cards, onboarding/overlay polish) landed 2026-12-19; real
+  COSMIC screenshots/shaping/paint, remaining store/service English errors, and Vazirmatn
+  decision remain.
 
 **Verify:**
 ```bash
@@ -270,6 +275,34 @@ scripts/check-docs.sh
 ```
 **Done when:** fresh checkout + one setup command reaches working local demo on Linux;
 all v1 gates met or documented with reasons; no warnings/orphans; docs match code.
+
+---
+
+## S8 — Model lab & sub-second small-model optimization
+
+**Covers:** `OQ-MODEL-1/2/3/6`, `A-VISION-POINTING`, `A-TASK-LOOP`, `A-SPEECH-LIVE`, future
+sub-second decision/action acceptance gates (add to `docs/acceptance.md` before claiming).
+**Build:**
+- Install Unsloth/torch venv under `~/.cache/sky/model_lab/venv`; keep weights/datasets out
+  of git. Prepare EN+FA prompt/dataset specs and generate/validate teacher data with
+  configured GLM/DeepSeek providers (OMP `zai/glm-5.4` verified; OMP DeepSeek unavailable).
+- Benchmark candidate small VLMs/decision models/ASR on Linux RTX 3080 8GB (and Mac 16GB
+  when hardware available): pointing, routing/risk/done/stale, multi-step tasks, schema
+  validity, latency p50/p95, VRAM/RSS, licenses.
+- QLoRA/fine-tune best permissive 2–4B VLM / decision model via Unsloth; export GGUF, pin
+  exact manifest hash/size only after gates pass; update profiles/docs.
+**Status (2026-12-19):** `scripts/model_lab/` scaffold, candidate inventory, redacting
+teacher runner, validator self-tests, and GLM teacher smoke landed; training/evaluation
+pending.
+**Verify:**
+```bash
+python3 scripts/model_lab/validate_dataset.py --self-test
+python3 scripts/model_lab/teacher_generate.py --self-test
+# model bakeoff + Unsloth training/eval commands documented in scripts/model_lab/README.md
+```
+**Done when:** a measured small-model profile beats current baseline on Linux/Mac gates
+(or remaining gaps documented in `STATE.md`), weights hashed in `models.toml`, and no
+regressions in local-first/privacy/licensing rules.
 
 ---
 

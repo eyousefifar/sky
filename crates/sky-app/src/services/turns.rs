@@ -194,6 +194,10 @@ struct GateState {
     decision: Option<(u64, ApprovalDecision)>,
 }
 
+/// How often a blocked approval re-checks the active target window. Must stay
+/// much coarser than the 10 ms condvar wake loop.
+const APPROVAL_WINDOW_CHECK_INTERVAL: Duration = Duration::from_millis(75);
+
 /// One pending approval slot between the worker's `Approver` and the local UI.
 /// The agent's own `Guard` still owns validation/one-shot consumption; this
 /// gate only transports one local decision for a matching pending id and wakes
@@ -247,10 +251,12 @@ impl ApprovalGate {
         id: u64,
         expires_ms: u64,
         session_current: impl Fn() -> bool,
+        mut still_valid: impl FnMut() -> bool,
     ) -> ApprovalDecision {
         let Ok(mut state) = self.state.lock() else {
             return ApprovalDecision::Cancel;
         };
+        let mut next_validity_check = Instant::now();
         loop {
             if !session_current() {
                 state.armed = None;
@@ -266,6 +272,24 @@ impl ApprovalGate {
             if now_ms() >= expires_ms {
                 state.armed = None;
                 return ApprovalDecision::Timeout;
+            }
+            if Instant::now() >= next_validity_check {
+                // Poll the platform outside the gate lock so a local Allow/Cancel
+                // can still resolve while the driver query runs.
+                drop(state);
+                let valid = still_valid();
+                state = match self.state.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if !valid {
+                    state.armed = None;
+                    if matches!(state.decision, Some((did, _)) if did == id) {
+                        state.decision = None;
+                    }
+                    return ApprovalDecision::Cancel;
+                }
+                next_validity_check = Instant::now() + APPROVAL_WINDOW_CHECK_INTERVAL;
             }
             let wait = self
                 .cv
@@ -395,6 +419,7 @@ fn turn_worker(
                     turn_id,
                     epoch,
                     session: session.clone(),
+                    driver: driver.clone(),
                     gate: gate.clone(),
                     queue: queue.clone(),
                     wake: wake.clone(),
@@ -437,6 +462,7 @@ struct WorkerApprover {
     turn_id: u64,
     epoch: u64,
     session: Session,
+    driver: Arc<dyn PlatformDriver>,
     gate: Arc<ApprovalGate>,
     queue: EventQueue,
     wake: UiWake,
@@ -455,22 +481,43 @@ impl Approver for WorkerApprover {
         });
         self.wake.wake();
         let session = self.session.clone();
+        let driver = self.driver.clone();
+        let expected_window = pending.window.clone();
         let epoch = self.epoch;
-        let decision = self
-            .gate
-            .wait(pending.id, pending.expires_ms, || session.is_current(epoch));
-        self.gate.disarm(pending.id);
-        crate::services::log::log_event(
-            "approval_decision",
-            json!({
-                "action": pending.action.name(),
-                "decision": match decision {
-                    ApprovalDecision::AllowOnce => "allow_once",
-                    ApprovalDecision::Cancel => "cancel",
-                    ApprovalDecision::Timeout => "timeout",
-                },
-            }),
+        let mut window_changed = false;
+        let decision = self.gate.wait(
+            pending.id,
+            pending.expires_ms,
+            || session.is_current(epoch),
+            || {
+                let unchanged = match driver.active_window() {
+                    Ok(Some(w)) => {
+                        let key = format!("{}:{}", w.app, w.title);
+                        expected_window.as_deref() == Some(key.as_str())
+                    }
+                    Ok(None) | Err(_) => true,
+                };
+                if !unchanged {
+                    window_changed = true;
+                }
+                unchanged
+            },
         );
+        self.gate.disarm(pending.id);
+        let mut fields = json!({
+            "action": pending.action.name(),
+            "decision": match decision {
+                ApprovalDecision::AllowOnce => "allow_once",
+                ApprovalDecision::Cancel => "cancel",
+                ApprovalDecision::Timeout => "timeout",
+            },
+        });
+        if window_changed {
+            if let Some(obj) = fields.as_object_mut() {
+                obj.insert("reason".into(), json!("window_changed"));
+            }
+        }
+        crate::services::log::log_event("approval_decision", fields);
         decision
     }
 }
@@ -666,6 +713,85 @@ fn copy_image_to_clipboard(_frame: &Frame) -> Result<(), String> {
 mod tests {
     use super::*;
     use sky_model::{FakeChatModel, FakeReply};
+    use sky_platform::{FakeDriver, RecordedAction, WindowInfo};
+
+    fn demo_window(app: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            app: app.into(),
+            title: title.into(),
+            bounds: None,
+        }
+    }
+
+    fn approval_test_driver() -> Arc<FakeDriver> {
+        let driver = Arc::new(FakeDriver::new());
+        driver.set_frames(vec![Frame::solid(8, 8, [10, 20, 30, 255])]);
+        driver.set_active_window(Some(demo_window("Demo", "Document")));
+        driver
+    }
+
+    fn start_approval_turn(
+        replies: Vec<FakeReply>,
+        driver: &Arc<FakeDriver>,
+        approval_timeout_ms: u64,
+    ) -> (TurnEngine, EventQueue, Session) {
+        let fake = Arc::new(FakeChatModel::new(replies));
+        let adapter: Arc<dyn AgentModel> = Arc::new(ChatModelAdapter::new(fake));
+        let queue = EventQueue::new();
+        let settings = AgentSettings {
+            watch_takeover: false,
+            approval_timeout_ms,
+            max_rounds: 3,
+            ..AgentSettings::default()
+        };
+        let engine = TurnEngine::spawn(
+            adapter,
+            driver.clone(),
+            settings.clone(),
+            queue.clone(),
+            UiWake::none(),
+        );
+        let session = Session::new();
+        engine.submit(
+            1,
+            session.current(),
+            "fill out the text field",
+            &session,
+            Instant::now(),
+            settings,
+        );
+        (engine, queue, session)
+    }
+
+    fn wait_event(queue: &EventQueue, mut matches: impl FnMut(&AppEvent) -> bool) -> AppEvent {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            for event in queue.drain() {
+                if matches(&event) {
+                    return event;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for worker event"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn wait_approval_request(queue: &EventQueue) -> u64 {
+        match wait_event(queue, |e| matches!(e, AppEvent::ApprovalRequest { .. })) {
+            AppEvent::ApprovalRequest { pending, .. } => pending.id,
+            _ => unreachable!(),
+        }
+    }
+
+    fn wait_turn_outcome(queue: &EventQueue) -> Result<sky_agent::TurnOutcome, String> {
+        match wait_event(queue, |e| matches!(e, AppEvent::TurnFinished { .. })) {
+            AppEvent::TurnFinished { outcome, .. } => outcome,
+            _ => unreachable!(),
+        }
+    }
 
     #[test]
     fn no_endpoint_builds_honest_offline_model() {
@@ -774,5 +900,92 @@ mod tests {
         let outcome = outcome.unwrap();
         assert_eq!(outcome.answer, "ok");
         assert_eq!(fake.call_count(), 1);
+    }
+
+    #[test]
+    fn matching_window_still_waits_for_local_allow() {
+        let driver = approval_test_driver();
+        let (engine, queue, _session) = start_approval_turn(
+            vec![
+                FakeReply::text(r#"{"steps":[{"action":"type","text":"hello"}]}"#),
+                FakeReply::text(r#"{"answer":"typed"}"#),
+            ],
+            &driver,
+            1000,
+        );
+        let id = wait_approval_request(&queue);
+        std::thread::sleep(Duration::from_millis(150));
+        // Same active window: the gate must stay armed until the local decision.
+        let events = queue.drain();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AppEvent::TurnFinished { .. })),
+            "approval resolved without a decision: {events:?}"
+        );
+        engine.resolve_approval(id, ApprovalDecision::AllowOnce);
+        let outcome = wait_turn_outcome(&queue).expect("turn should finish");
+        assert_eq!(outcome.kind, sky_agent::OutcomeKind::Done);
+        assert_eq!(outcome.answer, "typed");
+        assert_eq!(driver.actions(), vec![RecordedAction::Type("hello".into())]);
+    }
+
+    #[test]
+    fn changed_active_window_cancels_promptly_without_execution() {
+        let driver = approval_test_driver();
+        let (engine, queue, _session) = start_approval_turn(
+            vec![
+                FakeReply::text(r#"{"steps":[{"action":"type","text":"hello"}]}"#),
+                FakeReply::text(r#"{"answer":"should not run"}"#),
+            ],
+            &driver,
+            1000,
+        );
+        let _id = wait_approval_request(&queue);
+        let changed_at = Instant::now();
+        driver.set_active_window(Some(demo_window("Other", "Elsewhere")));
+        let outcome = wait_turn_outcome(&queue).expect("turn should finish after cancel");
+        let elapsed = changed_at.elapsed();
+        assert_eq!(outcome.kind, sky_agent::OutcomeKind::Denied);
+        assert!(
+            outcome.error.as_deref().unwrap_or("").contains("cancel"),
+            "expected cancel, got {:?}",
+            outcome.error
+        );
+        assert!(
+            driver.actions().is_empty(),
+            "window change must not execute the action"
+        );
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "window change cancellation was not prompt: {elapsed:?}"
+        );
+        drop(engine);
+    }
+
+    #[test]
+    fn session_bump_cancels_pending_approval_without_execution() {
+        let driver = approval_test_driver();
+        let (engine, queue, session) = start_approval_turn(
+            vec![FakeReply::text(
+                r#"{"steps":[{"action":"type","text":"hello"}]}"#,
+            )],
+            &driver,
+            1000,
+        );
+        let _id = wait_approval_request(&queue);
+        session.bump();
+        let outcome = wait_turn_outcome(&queue).expect("turn should finish after session bump");
+        assert_eq!(outcome.kind, sky_agent::OutcomeKind::Denied);
+        assert!(
+            outcome.error.as_deref().unwrap_or("").contains("cancel"),
+            "expected cancel, got {:?}",
+            outcome.error
+        );
+        assert!(
+            driver.actions().is_empty(),
+            "cancelled turn must not execute the action"
+        );
+        drop(engine);
     }
 }

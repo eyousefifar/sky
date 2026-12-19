@@ -81,6 +81,18 @@ AccessKit/focus; real COSMIC/macOS display/screenshot QA remains pending (`STATE
 - App/UI state: bar phase transitions/escape/hint; review focus/approve/cancel/timeout;
   overlay marks/clamp/expiry; settings/profile cycle/save; onboarding skip/finish.
 
+## Model lab scaffold (`scripts/model_lab/`)
+
+- `python3 scripts/model_lab/validate_dataset.py --self-test` (11 checks: schema, EN/FA,
+  provenance, duplicates, secret-like values).
+- `python3 scripts/model_lab/teacher_generate.py --self-test` and `--help`; runner takes
+  prompt JSONL, invokes an OMP/OpenCode prefix with bounded concurrency/retries, redacts
+  diagnostics, and records provenance (parses both JSONL event formats). Verified
+  end-to-end on one harmless prompt (2026-12-19) with OMP `zai/glm-5.4` and OpenCode
+  `opencode-go/deepseek-v4.1-flash` (both returned `OK`; DeepSeek smoke 3.31 s incl.
+  startup); DeepSeek via OMP alone failed (Bedrock 403 token invalid; OpenRouter key
+  absent); no secrets/keychain contents copied. No training run yet (`OQ-MODEL-6`).
+
 ## Eval fixtures & formats (`eval/`)
 
 - `eval/commands_en.jsonl`, `eval/commands_fa.jsonl`: one JSON object per line with input

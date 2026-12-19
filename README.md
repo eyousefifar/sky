@@ -24,8 +24,8 @@ Everything runs locally by default — no account, no API key, no cloud dependen
 
 Current verified state and measured numbers live in [`STATE.md`](STATE.md). At the last update (2026-12-19):
 
-- Workspace of 7 crates builds and tests cleanly: **409 tests pass, 0 fail, 13 ignored** (default); **93** pass with `test-support`.
-- Waves 1–4 implementation and verification are complete for the reference machine's available hardware and services: agent pipeline, speech/barge-in, EN/FA RTL UI, Linux X11/AT-SPI + portal backends, macOS backend (compile-checked), global input monitor and KillSwitch, model supervisor, and deterministic eval harness.
+- Workspace of 7 crates builds and tests cleanly: **412 tests pass, 0 fail, 13 ignored** (default); **96** pass with `test-support`.
+- Waves 1–4 implementation and verification are complete for the reference machine's available hardware and services: agent pipeline, speech/barge-in, EN/FA RTL UI, brand visual refresh (README ink/amber/teal palette, reticle mark/icon, custom icons), Linux X11/AT-SPI + portal backends, macOS backend (compile-checked), global input monitor and KillSwitch, approval window-change polling, owner-only IPC, model supervisor, model-lab scaffold (GLM + DeepSeek teachers verified), and deterministic eval harness.
 - Remaining items are external/hardware/quality gates tracked in [`docs/open-questions.md`](docs/open-questions.md). Work order: [`ROADMAP.md`](ROADMAP.md).
 
 ## Crates

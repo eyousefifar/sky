@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-19",
+  "status_legend": {
+    "verified": "Observed locally during the 2026-12-19 audit or present in repo configuration with recorded measurements.",
+    "unverified": "Plausible candidate; availability, license, or runtime behavior not verified here."
+  },
+  "targets": [
+    {
+      "id": "linux-rtx3080-laptop-8gb",
+      "description": "Linux desktop/laptop, NVIDIA RTX 3080 Laptop GPU, 8 GB VRAM, Python 3.12",
+      "evidence": "verified via nvidia-smi (8192 MiB, driver CUDA 13.2), python3 3.12.3, disk audit",
+      "notes": "Keep model + mmproj + KV cache <= ~5.5 GiB VRAM for interactive use; stop other GPU consumers first."
+    },
+    {
+      "id": "mac-16gb",
+      "description": "Mac with 16 GB unified memory",
+      "evidence": "unverified; no Mac measurements in this audit",
+      "notes": "Treat all Mac compatibility/performance notes as unverified until measured."
+    }
+  ],
+  "models": [
+    {
+      "id": "lfm3-vl-2b",
+      "name": "LiquidAI LFM3-VL-2B",
+      "category": "vlm",
+      "tasks": ["pointing", "grounding", "fast-vlm"],
+      "params_approx_b": 1.92,
+      "license": "LFM Open License v1.0 (free commercial use under US$10M annual revenue; read upstream LICENSE)",
+      "availability": "repo-measured in models.toml; GGUF files pinned there",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: 7/7 fixture pointing, p50 345.5 ms, 2,507 MiB GPU total on Linux",
+      "notes": "Default Linux profile model; English-centric pointing. Not for Persian reasoning."
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5-4B",
+      "category": "vlm",
+      "tasks": ["bilingual-vlm", "reasoning"],
+      "params_approx_b": 4.0,
+      "license": "Apache-2.0 (vendor claim; verify upstream)",
+      "availability": "repo-measured in models.toml; GGUF files pinned there",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: Linux pointing 4/7 (below gate), p50 664 ms, 4,535 MiB GPU total",
+      "notes": "Optional bilingual profile; pending template/quant tuning or alternative (OQ-MODEL-1)."
+    },
+    {
+      "id": "qwen3-vl-2b-instruct",
+      "name": "Qwen3-VL-2B-Instruct",
+      "category": "vlm",
+      "tasks": ["vlm-fallback"],
+      "params_approx_b": 2.0,
+      "license": "Apache-2.0 (vendor claim; verify upstream)",
+      "availability": "repo-measured in models.toml; GGUF files pinned there",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: Linux pointing 5/7 (below gate), p50 480 ms, 3,525 MiB GPU total",
+      "notes": "Evaluation fallback only; not referenced by an active profile."
+    },
+    {
+      "id": "smolvlm2-2.2b-instruct",
+      "name": "SmolVLM2-2.2B-Instruct",
+      "category": "vlm",
+      "tasks": ["vlm-small", "qlora-candidate"],
+      "params_approx_b": 2.2,
+      "license": "Apache-2.0 (unverified; check upstream model card)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Candidate for memory-constrained inference/QLoRA; no local download or benchmark performed."
+    },
+    {
+      "id": "qwen3-0.6b",
+      "name": "Qwen3-0.6B",
+      "category": "planner_decision",
+      "tasks": ["router", "classifier", "json-decision"],
+      "params_approx_b": 0.6,
+      "license": "Apache-2.0 (unverified; check upstream model card)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Very small planner/router/QLoRA candidate; evaluate JSON validity and guard behavior before use."
+    },
+    {
+      "id": "qwen3-1.7b",
+      "name": "Qwen3-1.7B",
+      "category": "planner_decision",
+      "tasks": ["planner", "router", "qlora-candidate"],
+      "params_approx_b": 1.7,
+      "license": "Apache-2.0 (unverified; check upstream model card)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Small planner/decision candidate with more headroom than 0.6B; unmeasured."
+    },
+    {
+      "id": "qwen3-4b",
+      "name": "Qwen3-4B",
+      "category": "planner_decision",
+      "tasks": ["planner", "reasoning", "qlora-candidate"],
+      "params_approx_b": 4.0,
+      "license": "Apache-2.0 (unverified; check upstream model card)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Largest practical QLoRA planner candidate for 8 GB VRAM; verify VRAM/latency before promoting."
+    },
+    {
+      "id": "gemma-3-1b",
+      "name": "Gemma 3 1B",
+      "category": "planner_decision",
+      "tasks": ["planner", "qlora-candidate"],
+      "params_approx_b": 1.0,
+      "license": "Gemma Terms of Use (unverified; check upstream)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Small planner candidate; license/redistribution terms must be reviewed before bundling."
+    },
+    {
+      "id": "gemma-3-4b",
+      "name": "Gemma 3 4B",
+      "category": "planner_decision",
+      "tasks": ["planner", "reasoning", "qlora-candidate"],
+      "params_approx_b": 4.0,
+      "license": "Gemma Terms of Use (unverified; check upstream)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Planner/QLoRA candidate; 4-bit training memory unverified on 8 GB."
+    },
+    {
+      "id": "smollm3-3b",
+      "name": "SmolLM3-3B",
+      "category": "planner_decision",
+      "tasks": ["planner", "router", "qlora-candidate"],
+      "params_approx_b": 3.0,
+      "license": "Apache-2.0 (unverified; check upstream model card)",
+      "availability": "unverified",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Permissive planner/QLoRA candidate; unmeasured."
+    },
+    {
+      "id": "whisper-large-v3-turbo",
+      "name": "Whisper large-v3-turbo",
+      "category": "asr",
+      "tasks": ["speech-recognition-en-fa"],
+      "params_approx_b": 0.809,
+      "license": "MIT",
+      "availability": "repo-measured in models.toml (whisper.cpp/faster-whisper sidecar path)",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: EN 10/10 exact CER 0.0 warm 168-172 ms; FA 0/10 exact CER ~0.43 on TTS clips",
+      "notes": "Default ASR plan; Persian accuracy still needs human-recorded evaluation (OQ-MODEL-3)."
+    },
+    {
+      "id": "qwen3-asr-0.6b",
+      "name": "Qwen3-ASR-0.6B",
+      "category": "asr",
+      "tasks": ["speech-recognition-en-fa"],
+      "params_approx_b": 0.6,
+      "license": "Apache-2.0 (unverified; check upstream)",
+      "availability": "unverified; candidate listed in repo open questions",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Bilingual ASR candidate; runtime format and same-clip bake-off unverified."
+    },
+    {
+      "id": "kokoro-82m",
+      "name": "Kokoro-82M",
+      "category": "tts",
+      "tasks": ["tts-en"],
+      "params_approx_b": 0.082,
+      "license": "Apache-2.0",
+      "availability": "repo-measured in models.toml (CPU sidecar/HTTP adapter)",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: default English TTS plan; live measurement tracked in OQ-SPEECH-1/2",
+      "notes": "English only for this plan; no Persian."
+    },
+    {
+      "id": "cilla-lite",
+      "name": "Cilla Lite",
+      "category": "tts",
+      "tasks": ["tts-fa"],
+      "params_approx_b": 0.1,
+      "license": "CC-BY-NC-4.0 (non-commercial; commercial license needed)",
+      "availability": "repo-measured in models.toml (machine-specific supervised JSONL sidecar)",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "verified",
+      "status_detail": "repo-measured: default Persian TTS plan; ~309 ms warm mean on 10 TTS-generated FA clips",
+      "notes": "Persian only; license is surfaced in UI; drops Latin words."
+    },
+    {
+      "id": "tiny-ava-v2",
+      "name": "tiny-ava v2",
+      "category": "tts",
+      "tasks": ["tts-en-fa"],
+      "params_approx_b": 0.0082,
+      "license": "CC-BY-4.0",
+      "availability": "unverified; candidate listed in repo open questions (ONNX path)",
+      "targets": ["linux-rtx3080-laptop-8gb", "mac-16gb"],
+      "status": "unverified",
+      "notes": "Permissive bilingual TTS candidate; quality and ezafe behavior unverified."
+    }
+  ]
+}

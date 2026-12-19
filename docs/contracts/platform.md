@@ -120,7 +120,8 @@ Unix domain socket path `$XDG_RUNTIME_DIR/sky.sock` when `XDG_RUNTIME_DIR` is no
 otherwise `${TMPDIR:-/tmp}/sky-<uid>.sock` (matching `ipc.rs::default_socket_path`).
 Line protocol request: one command `toggle|show|hide|stop|quit|ping`, response
 `pong`/`ok` or error text. `IpcServer::bind` refuses to steal a live server path, removes a
-stale socket, accept loop on a background thread; client uses timeout. CLI:
+stale socket, binds then chmods the socket `0600` owner-only (test asserts the mode),
+accept loop on a background thread; client uses timeout. CLI:
 `sky` (if running, toggle; else start), `sky --toggle|--show|--hide|--stop|--quit|--ping`,
 `sky --probe` prints JSON capability report; `sky --download <model_id>` verifies/downloads
 model files into the cache. No secrets/pixels in probe/log output.

@@ -100,14 +100,21 @@ Short, concrete, calm, no anthropomorphic fluff/exclamation marks. Examples:
 
 ## Visual direction
 
-Calm native utility, not "AI neon": soft translucent capsule with 1px hairline border/soft
-shadow; light/dark follows `window.appearance()` with system/light/dark override; one
-restrained accent blue for primary/focus; semantic red only for Stop/destructive; amber
-for paused/offline. Capsule radius ~19–26 px, inner radius 10–12 px; width ~360–420 px;
-system UI typography 14 px body/12–13 px meta/16–18 px titles; Vazirmatn fallback for
-Persian if system shaping is inconsistent. Simple 1.8 px stroke icons (mic/send/stop/
-settings/check/x/alert). Motion <150 ms ease-out, waveform from RMS, thinking subtle dots/
-pulse, respects reduced motion. 4/8 px spacing grid; readable over bright/dark backgrounds.
+Calm native utility anchored to sky's own reticle identity (matching
+`docs/assets/readme/{dark,light}.svg`; `D-018`), not "AI neon": warm ink grounds in dark
+mode, warm paper in light mode; flat surfaces separated by tone steps + 1px borders (no
+blue gradients, glows or blur panels); solar-amber primary accent with deep-ink text and
+tidal-teal secondary for listening/online/focus/overlay reticle; coral-red reserved for
+Stop/destructive and error panels; warning amber for paused/offline/approval emphasis.
+Capsule radius 20 px, inner controls 8–12 px, width 380 px (compact 64 px, expanded 132 px);
+brand mark is a squircle tile with a teal ring + amber center dot; custom flat primitives
+for mic/sliders/stop/arrow (no platform-dependent gear/emoji glyphs); switches render real
+toggle pills; review is a soft-amber bordered panel with Allow once/Cancel buttons; answer
+is a recessed card with a teal side rail; overlay labels are dark pills with an amber rim
+and a teal-ring/amber-dot point reticle. System UI typography 14 px body, 10.5–13 px meta,
+18–20 px headings; Vazirmatn fallback for Persian when bundled. Motion <150 ms ease-out,
+waveform from RMS, thinking subtle dots/pulse, respects reduced motion. 4/8 px spacing grid;
+readable over bright/dark backgrounds.
 
 ## Visual QA checklist
 

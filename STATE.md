@@ -4,9 +4,9 @@
 > **measured** (date/machine/command); everything else is **claim**/unverified. Work order
 > is in `ROADMAP.md`; unresolved items in `docs/open-questions.md`.
 
-Last updated: **2026-12-19** (Freefall research/adoption slice: X11/XInput2 global input
-monitor + KillSwitch/InputArbiter wired into the app; full gate re-run; counts 409 default /
-93 test-support, 13 ignored).
+Last updated: **2026-12-19** (Freefall input monitor slice + brand visual refresh + approval
+window-change polling + owner-only IPC + model-lab scaffold; full gate re-run; counts 412
+default / 96 test-support, 13 ignored).
 
 ## Phase
 
@@ -15,31 +15,37 @@ services; remaining items are explicitly external/hardware/quality-gated in
 `docs/open-questions.md` (macOS runtime, portal consent/PipeWire, human-mic speech clips,
 real COSMIC GPUI screenshots/paint/focus, live app mic/TTS/barge-in, cloud optional/backlog).
 Added 2026-12-19: Freefall (MIT) research evaluated both `walidboulanouar/freefall` and
-`colonelpanic8/freefall`; first adopted slice is the X11/XInput2 global user-input monitor
-and KillSwitch/InputArbiter with attribution (`D-017`). Other Freefall patterns (portal
+`colonelpanic8/freefall`; adopted slices: X11/XInput2 global user-input monitor and
+KillSwitch/InputArbiter with attribution (`D-017`), brand visual identity from the README
+banner (`D-018`), approval window-change polling + owner-only IPC (`D-019`), and a
+model-lab scaffold (`scripts/model_lab/`, `OQ-MODEL-6`). Other Freefall patterns (portal
 PipeWire ScreenCast, full shell/typed-text safety gate, early-audio/stream-guard details)
 remain reference material, not imported.
 
-## Crate status (verified 2026-12-16)
+## Crate status (verified 2026-12-19)
 
 | Crate | Evidence | What works | Known gaps |
 |---|---|---|---|
 | `sky-core` | 30 tests pass | Closed 14-action schema aligned with validator; canonical reply shapes; EN+FA parser + platform parser; session epoch; strict `models.toml` profile/file validation (exact `size_bytes`+sha256); settings JSON; pointer default Sensitive 5 action/6 wait. | Region-sum/chord validation Rust-only; config file/env I/O documented exception (`D-009`); legacy `models` profile field parsed but rejected by check-docs. |
-| `sky-platform` | 72 pass, 7 ignored live | Geometry; driver/fake; control map redaction/hints/match + `TextField` role (AT-SPI text/entry+AXTextField/AXTextArea labels only, values never read; matching id 79); takeover; global input monitor (`input_monitor`: `KillSwitch` Esc-twice within 1 s, `InputArbiter` busy key/button/scroll/3-move interrupt, XTest `EVENT_TAG` ignore, fail-closed Stop/disconnect; X11/XWayland XInput2 raw-event monitor on root/master, pure tests + ignored monitor-start live smoke pass); IPC (`$XDG_RUNTIME_DIR/sky.sock` else TMPDIR `/tmp/sky-<uid>.sock`); X11/XWayland driver (warp pointer, XTest buttons/keys, window-drawable capture helpers); `linux-portal` Screenshot/RemoteDesktop + restore-token cache/close-timeout; bounded zbus AT-SPI reader + focused-window fallback; honest Wayland permissions Unknown; probe; macOS backend implemented/cross-target compile-checked. | COSMIC XWayland live caveats: root GetImage BadMatch, XTest events dropped, `_NET_ACTIVE_WINDOW=0`, `XSetInputFocus` breaks GTK entry focus; portal consent capture/input + PipeWire ScreenCast pending; Wayland GTK AT-SPI local extents; macOS runtime unverified; no tray/SNI impl; Wayland GlobalShortcuts stop binding not implemented (compositor shortcut -> `sky --stop` IPC); physical-input/focus live smoke pending. Tracked OQ-PLAT-1..5. |
+| `sky-platform` | 72 pass, 7 ignored live | Geometry; driver/fake; control map redaction/hints/match + `TextField` role (AT-SPI text/entry+AXTextField/AXTextArea labels only, values never read; matching id 79); takeover; global input monitor (`input_monitor`: `KillSwitch` Esc-twice within 1 s, `InputArbiter` busy key/button/scroll/3-move interrupt, XTest `EVENT_TAG` ignore, fail-closed Stop/disconnect; X11/XWayland XInput2 raw-event monitor on root/master, pure tests + ignored monitor-start live smoke pass); IPC (`$XDG_RUNTIME_DIR/sky.sock` else TMPDIR `/tmp/sky-<uid>.sock`); X11/XWayland driver (warp pointer, XTest buttons/keys, window-drawable capture helpers); `linux-portal` Screenshot/RemoteDesktop + restore-token cache/close-timeout; bounded zbus AT-SPI reader + focused-window fallback; honest Wayland permissions Unknown; probe; Unix IPC socket chmod `0600` owner-only (asserted in test); macOS backend implemented/cross-target compile-checked. | COSMIC XWayland live caveats: root GetImage BadMatch, XTest events dropped, `_NET_ACTIVE_WINDOW=0`, `XSetInputFocus` breaks GTK entry focus; portal consent capture/input + PipeWire ScreenCast pending; Wayland GTK AT-SPI local extents; macOS runtime unverified; no tray/SNI impl; Wayland GlobalShortcuts stop binding not implemented (compositor shortcut -> `sky --stop` IPC); physical-input/focus live smoke pending. Tracked OQ-PLAT-1..5. |
 | `sky-model` | 38 tests pass | ChatModel + loopback provider/fake; supervisor health/metadata (`/props`→`/v1/models`, mismatch reject+reap, unavailable flag)/SIGTERM→SIGKILL reap/early-exit/timeout; ModelService swap old-PID check + bounded nvidia-smi VRAM wait + restart-once ensure_running; manifest exact `size_bytes`+sha256, download verifies both/cleans partials/rejects redirects. | Live app download/load/swap/stop smoke pending (CLI cached verify/download tested; OQ-MODEL-5). |
 | `sky-speech` | 122 pass, 5 ignored live | PCM/WAV (16/32-bit, placeholder sizes), energy endpointer, early-ASR pipeline with epoch polling, ASR (`FakeAsr`, `WhisperCliAsr`, `HttpAsr`, `JsonLinesAsr`), TTS (`FakeTts`, `HttpTts`, `JsonLinesTts`), router/splitter, barge-in queue panic isolation, cpal capture/playback, `SpeechEnginesConfig` env factory + app split parser, ignored live tests, committed `eval/speech_live/` fixtures + `SKY_SPEECH_LIVE_MANIFEST` scoring. | No whisper.cpp/GGUF local; fixtures TTS-generated not human-mic; Cilla FA CER voice2 ~0.28 still imperfect; app live mic→TTS smoke pending; Silero VAD absent. OQ-MODEL-3/4, OQ-SPEECH-1/2. |
-| `sky-agent` | 46 tests pass | Prompt source; router; guard (tracks active window via set_window before approval); Agent loop with fresh-frame verify (+60 ms settle), correction retry, 20 rounds (overlay-only final batch completes), approval, point-never-click, opt-in hints, repeated identical mutating subsequence skipped; pointer takeover during AskAct+Point waits and actions/waits; TurnHost overlap tests; mac parser; reply validation; ChatModelAdapter skips generic schema only for LFM point array (object schemas live-verified). | Key/focus takeover hooks; live COSMIC focus/no-steal + window-change-during-blocked-approval smoke (OQ-AGENT-1). |
+| `sky-agent` | 46 tests pass | Prompt source; router; guard (tracks active window via set_window before approval); Agent loop with fresh-frame verify (+60 ms settle), correction retry, 20 rounds (overlay-only final batch completes), approval, point-never-click, opt-in hints, repeated identical mutating subsequence skipped; pointer takeover during AskAct+Point waits and actions/waits; TurnHost overlap tests; mac parser; reply validation; ChatModelAdapter skips generic schema only for LFM point array (object schemas live-verified). | Live COSMIC physical-input/focus/no-steal + live window-change smoke during blocked approval (OQ-AGENT-1); deterministic window-change polling now covered in `sky-app` turns tests. |
 | `sky-eval` | 26 pass, 1 ignored live | commands/injection/pointing/label/voice/tasks; complete metadata; pointing dual gate; honest label/voice flags; deterministic tasks 3/3 + live 10/10 with case-scripted approvals; controlled GTK3 fixture (core events + window-targeted SendEvent + simulated control hints incl. textfield + guarded driver); probe result refreshed; live guarded fixture input smoke passes. | Controlled fixture transport not production XWayland guarantee (D-016); real GPUI paint; human speech clips. |
-| `sky-app` | 75 pass default, 93 with `test-support` | Single `TurnEngine` `Agent` worker + dynamic model endpoint slot; model download/load/stop + CLI `--download`, FIFO model operation runner; explicit-invoke mic/ASR/TTS queue with barge-in + split ASR/EN/FA env config; production TurnHost bar-overlap hide/restore via foreground events + focus-neutral reopen; global input monitor bridge (`services/input.rs` -> `AppEvent::UserInput`): busy user-input stops turn/bumps epoch, Esc-twice stops everything, review/local-UI grace (150 ms) prevents approval self-cancel, agent-tagged events ignored; full EN/FA i18n table, RTL-aligned input/answer/labels/overlay wrap+clamp, localized settings/onboarding/review/about/licenses (including speech licenses/Cilla warning), reduced-motion sync, focus rings, Ctrl/Cmd+,; 18 headless GPUI tests incl. EN/FA/AccessKit/focus/review/onboarding; logs_enabled respected. | Real COSMIC display screenshots/paint/focus + physical-input/focus/no-steal smoke; some non-owned store/service error/operation strings still English; mic waveform level not exposed; Vazirmatn not bundled; record opt-in has setting/schema but no UI toggle and host record returns unavailable; live app model/mic/TTS smoke pending; Settings view scrolls at 620×640. |
+| `sky-app` | 78 pass default, 96 with `test-support` | Single `TurnEngine` `Agent` worker + dynamic model endpoint slot; model download/load/stop + CLI `--download`, FIFO model operation runner; explicit-invoke mic/ASR/TTS queue with barge-in + split ASR/EN/FA env config; production TurnHost bar-overlap hide/restore via foreground events + focus-neutral reopen; global input monitor bridge (`services/input.rs` -> `AppEvent::UserInput`): busy user-input stops turn/bumps epoch, Esc-twice stops everything, review/local-UI grace (150 ms) prevents approval self-cancel, agent-tagged events ignored; `WorkerApprover` polls active_window every 75 ms during blocked approval and cancels on window change (3 tests); brand visual refresh (`D-018`): README ink/paper/amber/teal theme tokens, reticle mark/icon asset, custom flat mic/sliders/stop icons, real switch pills, soft-amber review panel, recessed answer card with teal rail, error panel, onboarding progress/hero/feature rows, overlay amber-rim pills + teal-ring point reticle, selection color; full EN/FA i18n table, RTL-aligned input/answer/labels/overlay wrap+clamp, localized settings/onboarding/review/about/licenses (including speech licenses/Cilla warning), reduced-motion sync, focus rings, Ctrl/Cmd+,; 18 headless GPUI tests incl. EN/FA/AccessKit/focus/review/onboarding; logs_enabled respected. | Real COSMIC light/dark screenshots/paint/focus + physical-input/focus/no-steal smoke; some non-owned store/service error/operation strings still English; mic waveform level not exposed; Vazirmatn not bundled; record opt-in has setting/schema but no UI toggle and host record returns unavailable; live app model/mic/TTS smoke pending; Settings view still scrolls at 620×640; no raster PNG/ICNS icon exports yet. |
 
-**Quality baseline (measured 2026-12-19, Freefall input-monitor slice):**
+**Quality baseline (measured 2026-12-19, visual refresh + approval window polling slice):**
 - `scripts/check-docs.sh` OK (3 models, 3 profiles, 33 requirements, 16 acceptance ids,
-  17 decisions).
+  19 decisions).
 - `scripts/verify.sh` PASS: docs check, fmt check, clippy `-D warnings` all targets,
   `cargo test --workspace` + `cargo test -p sky-app --features test-support`
-  (**409 passed, 0 failed, 13 ignored** default; 93 with `test-support` pass),
+  (**412 passed, 0 failed, 13 ignored** default; 96 with `test-support` pass),
   deterministic evals `commands`/`injection`/`voice`/`label`/`tasks` (eval result JSON
   refreshed by verify).
+- `python3 scripts/model_lab/validate_dataset.py --self-test` (11 checks) and
+  `python3 scripts/model_lab/teacher_generate.py --self-test` (OMP + OpenCode parsers)
+  pass; OMP `zai/glm-5.4` and OpenCode `opencode-go/deepseek-v4.1-flash` teacher smoke
+  records verified (see OQ-MODEL-6).
 - Release build smoke: `cargo build --release -p sky-app --bin sky` OK; binary 32M;
   `target/release/sky --probe` reports `driver=linux-portal`,
   `portal_backend_available=true`, `atspi_tree_reader=true`, XWayland/XTest true.
@@ -80,6 +86,19 @@ transport is not a production XWayland input guarantee (D-016).
 - cpal capture/playback live smoke passed; all test servers/sidecars stopped; preexisting
   koko PID 2151468 untouched. TTS-generated fixtures not human-mic; human 10+10 clips
   still needed for final ASR default.
+
+### Model lab scaffold (prepared 2026-12-19; no training/eval run)
+`scripts/model_lab/` contains README, `models.json` (15 candidates), a stdlib-only
+prompt→teacher JSONL runner with redaction/provenance/retries (OMP + OpenCode JSON
+parsers), and a deterministic dataset validator. Teachers verified as smoke records:
+OMP `zai/glm-5.4` and OpenCode `opencode-go/deepseek-v4.1-flash` both returned `OK` (one
+prompt each; DeepSeek end-to-end runner smoke 3.31 s incl. startup). OMP DeepSeek itself
+failed (Bedrock 403 invalid security token; OpenRouter no key); `zai/glm-4.7-flash` failed
+429 (coding plan expired). `omp secrets list` uses OS keychain; no secrets copied. Python
+3.12.3/pip/uv 0.11.8 available; `torch`/`unsloth`/`transformers`/`datasets` NOT installed;
+~96 GiB free; RTX 3080 Laptop 8 GiB. Mac 16 GB target remains unverified. Next: install
+Unsloth venv under `~/.cache/sky/model_lab/venv`, create EN+FA prompt/dataset specs, and
+run the small-model bakeoff (`OQ-MODEL-6`).
 
 ### Portal / AT-SPI live
 Probe selects `linux-portal`, `portal_backend_available=true`, `atspi_tree_reader=true`
@@ -144,10 +163,17 @@ pointer-default conflict resolved into D-011). Remaining external/hardware/quali
   installer/notarization/signing/icon.
 - Global input monitor landed (X11/XInput2: Esc-twice kill, busy input-wins interrupt,
   XTest `EVENT_TAG` ignore, local-UI grace, fail-closed Stop/dead monitor; pure tests +
-  monitor-start live smoke pass); remaining live physical-input/focus/no-steal smoke,
-  approval window-change during blocked UI wait, and Wayland GlobalShortcuts binding
-  (compositor `sky --stop` IPC remains) tracked in OQ-AGENT-1/OQ-PLAT-4. Live production
-  XWayland input strategy (portal RemoteDesktop vs X11 fallback) in OQ-PLAT-5.
+  monitor-start live smoke pass); approval window-change polling (75 ms) landed with
+  deterministic tests; remaining live physical-input/focus/no-steal and live approval
+  window-change smoke, and Wayland GlobalShortcuts binding (compositor `sky --stop` IPC
+  remains) tracked in OQ-AGENT-1/OQ-PLAT-4. Live production XWayland input strategy
+  (portal RemoteDesktop vs X11 fallback) in OQ-PLAT-5.
+- Visual identity landed (`D-018`); real COSMIC light/dark EN/FA screenshots/paint and
+  Vazirmatn bundling/shaping remain open (OQ-UI-1/3/4); SVG icon landed, raster PNG/ICNS
+  packaging exports pending.
+- Model lab/Unsloth training and small-model bakeoff not yet run (OQ-MODEL-6); OMP
+  GLM-5.4 and OpenCode DeepSeek V4.1 Flash teachers verified working; Unsloth venv/dataset
+  pending.
 
 ## Next
 

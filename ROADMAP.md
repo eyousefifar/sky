@@ -22,8 +22,9 @@ headless tests + brand visual refresh landed (real screenshots/shaping/paint +
 non-owned English error strings + Vazirmatn pending); `S7` packaging/licenses/setup
 helper + 10-task/speech-live fixtures + SVG icon landed (release packaged smoke, human
 speech/ASR quality, final independent audits pending); `S8` model lab scaffold
-(`scripts/model_lab/`, GLM teacher verified) landed (Unsloth env, dataset, small-model
-bakeoff/training, Mac verification pending).
+(`scripts/model_lab/`, GLM + DeepSeek teachers verified) landed (Unsloth env, dataset,
+small-model bakeoff/training, Mac verification pending); AT-SPI privacy/walk hardening
+(numeric role fallback, secure/password + hidden-subtree pruning) landed.
 
 ## Already landed foundation (do not rewrite from scratch)
 

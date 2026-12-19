@@ -46,7 +46,12 @@ const A11Y_NULL: &str = "/org/a11y/atspi/null";
 
 // AT-SPI state bit positions (from atspi-constants.h `AtspiStateType`).
 const STATE_ACTIVE: usize = 1;
+const STATE_ENABLED: usize = 8;
 const STATE_FOCUSED: usize = 12;
+const STATE_SHOWING: usize = 25;
+
+/// AT-SPI numeric role id for password text (`ATSPI_ROLE_PASSWORD_TEXT`).
+pub const ROLE_PASSWORD_TEXT: u32 = 40;
 
 /// Pure AT-SPI role name → control-map allowlist mapping. Unknown roles are
 /// ignored.
@@ -79,6 +84,31 @@ pub fn atspi_role_id_to_control_role(role: u32) -> Option<ControlRole> {
     }
 }
 
+fn is_password_text_role_name(role_name: &str) -> bool {
+    role_name.trim().eq_ignore_ascii_case("password text")
+}
+
+/// Whether a node is protected/secure by numeric role id or role name.
+/// Numeric id 40 wins even when `GetRoleName` is localized.
+pub fn is_secure_atspi_role(role_name: Option<&str>, role_id: Option<u32>) -> bool {
+    role_id == Some(ROLE_PASSWORD_TEXT) || role_name.is_some_and(is_password_text_role_name)
+}
+
+/// Resolve a fetched AT-SPI role (name plus numeric id) to the allowlist.
+/// Secure/password roles never map, and an unmapped or localized role name
+/// always falls back to the numeric role id.
+pub fn atspi_role_to_control_role_with_id(
+    role_name: Option<&str>,
+    role_id: Option<u32>,
+) -> Option<ControlRole> {
+    if is_secure_atspi_role(role_name, role_id) {
+        return None;
+    }
+    role_name
+        .and_then(atspi_role_to_control_role)
+        .or_else(|| role_id.and_then(atspi_role_id_to_control_role))
+}
+
 /// Whether an AT-SPI state bit array (little-endian u32 words) has `bit` set.
 pub fn state_has_bit(words: &[u32], bit: usize) -> bool {
     words
@@ -89,6 +119,16 @@ pub fn state_has_bit(words: &[u32], bit: usize) -> bool {
 /// A node is considered focused/active when either ACTIVE or FOCUSED is set.
 pub fn state_active_or_focused(words: &[u32]) -> bool {
     state_has_bit(words, STATE_ACTIVE) || state_has_bit(words, STATE_FOCUSED)
+}
+
+/// Whether a node reports the AT-SPI SHOWING state bit.
+pub fn state_showing(words: &[u32]) -> bool {
+    state_has_bit(words, STATE_SHOWING)
+}
+
+/// Whether a node reports the AT-SPI ENABLED state bit.
+pub fn state_enabled(words: &[u32]) -> bool {
+    state_has_bit(words, STATE_ENABLED)
 }
 
 /// Filter out placeholder/null AT-SPI object references.
@@ -217,15 +257,14 @@ async fn fetch_state(conn: &Connection, dest: &str, path: &str) -> Option<Vec<u3
     msg.body().deserialize::<Vec<u32>>().ok()
 }
 
-async fn fetch_role(conn: &Connection, dest: &str, path: &str) -> Option<ControlRole> {
-    if let Some(msg) = call_method(conn, dest, path, ACCESSIBLE_IFACE, "GetRoleName").await {
-        if let Ok(role) = msg.body().deserialize::<String>() {
-            return atspi_role_to_control_role(&role);
-        }
-    }
+async fn fetch_role_id(conn: &Connection, dest: &str, path: &str) -> Option<u32> {
     let msg = call_method(conn, dest, path, ACCESSIBLE_IFACE, "GetRole").await?;
-    let id = msg.body().deserialize::<u32>().ok()?;
-    atspi_role_id_to_control_role(id)
+    msg.body().deserialize::<u32>().ok()
+}
+
+async fn fetch_role_name(conn: &Connection, dest: &str, path: &str) -> Option<String> {
+    let msg = call_method(conn, dest, path, ACCESSIBLE_IFACE, "GetRoleName").await?;
+    msg.body().deserialize::<String>().ok()
 }
 
 async fn fetch_children(conn: &Connection, dest: &str, path: &str) -> Vec<(String, String)> {
@@ -258,6 +297,47 @@ async fn fetch_extents(conn: &Connection, dest: &str, path: &str) -> Option<Rect
         w: w as u32,
         h: h as u32,
     })
+}
+
+/// Per-node D-Bus reads used by the bounded control-map walk. Kept as a trait
+/// so fake-node tests exercise the same skip rules without touching D-Bus.
+trait NodeSource {
+    async fn state(&self, dest: &str, path: &str) -> Option<Vec<u32>>;
+    async fn role_id(&self, dest: &str, path: &str) -> Option<u32>;
+    async fn role_name(&self, dest: &str, path: &str) -> Option<String>;
+    async fn name(&self, dest: &str, path: &str) -> Option<String>;
+    async fn extents(&self, dest: &str, path: &str) -> Option<RectPx>;
+    async fn children(&self, dest: &str, path: &str) -> Vec<(String, String)>;
+}
+
+struct DbusNodeSource<'a> {
+    conn: &'a Connection,
+}
+
+impl NodeSource for DbusNodeSource<'_> {
+    async fn state(&self, dest: &str, path: &str) -> Option<Vec<u32>> {
+        fetch_state(self.conn, dest, path).await
+    }
+
+    async fn role_id(&self, dest: &str, path: &str) -> Option<u32> {
+        fetch_role_id(self.conn, dest, path).await
+    }
+
+    async fn role_name(&self, dest: &str, path: &str) -> Option<String> {
+        fetch_role_name(self.conn, dest, path).await
+    }
+
+    async fn name(&self, dest: &str, path: &str) -> Option<String> {
+        fetch_name(self.conn, dest, path).await
+    }
+
+    async fn extents(&self, dest: &str, path: &str) -> Option<RectPx> {
+        fetch_extents(self.conn, dest, path).await
+    }
+
+    async fn children(&self, dest: &str, path: &str) -> Vec<(String, String)> {
+        fetch_children(self.conn, dest, path).await
+    }
 }
 
 async fn accessibility_connection(session: &Connection) -> Option<Connection> {
@@ -432,17 +512,10 @@ async fn active_window_async(conn: &Connection) -> Option<WindowInfo> {
     fallback
 }
 
-async fn read_control_map_async(
-    session: &Connection,
-    display: &DisplayGeometry,
-    active: Option<&WindowInfo>,
-) -> Option<ControlMap> {
-    let a11y = accessibility_connection(session).await?;
-    let ctx = find_active_context(&a11y, active).await?;
-
+async fn walk_control_nodes<S: NodeSource>(source: &S, root: &(String, String)) -> Vec<AtspiNode> {
     let mut visited: HashSet<(String, String)> = HashSet::new();
     let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
-    queue.push_back((ctx.node.0.clone(), ctx.node.1.clone(), 0));
+    queue.push_back((root.0.clone(), root.1.clone(), 0));
     let mut nodes: Vec<AtspiNode> = Vec::new();
     let mut visited_count = 0usize;
 
@@ -455,23 +528,56 @@ async fn read_control_map_async(
         }
         visited_count += 1;
 
-        let children = fetch_children(&a11y, &dest, &path).await;
-        if let Some(role) = fetch_role(&a11y, &dest, &path).await {
-            if let Some(name) = fetch_name(&a11y, &dest, &path).await {
-                let bounds = fetch_extents(&a11y, &dest, &path).await;
-                nodes.push(AtspiNode {
-                    id: format!("{dest}:{path}"),
-                    role,
-                    name,
-                    bounds,
-                });
+        let states = source.state(&dest, &path).await;
+        // Application roots/focused windows may omit SHOWING; prune hidden
+        // subtrees below the root before reading any node content.
+        if depth > 0 && !states.as_deref().is_some_and(state_showing) {
+            continue;
+        }
+
+        let role_id = source.role_id(&dest, &path).await;
+        if role_id == Some(ROLE_PASSWORD_TEXT) {
+            // Never read name/extents/children (or text values) of password
+            // fields or descend into their subtree.
+            continue;
+        }
+        let role_name = source.role_name(&dest, &path).await;
+        if is_secure_atspi_role(role_name.as_deref(), role_id) {
+            continue;
+        }
+        let role = atspi_role_to_control_role_with_id(role_name.as_deref(), role_id);
+
+        if let Some(role) = role {
+            let enabled = states.as_deref().is_none_or(state_enabled);
+            if enabled {
+                if let Some(name) = source.name(&dest, &path).await {
+                    let bounds = source.extents(&dest, &path).await;
+                    nodes.push(AtspiNode {
+                        id: format!("{dest}:{path}"),
+                        role,
+                        name,
+                        bounds,
+                    });
+                }
             }
         }
-        for (child_dest, child_path) in children {
+        for (child_dest, child_path) in source.children(&dest, &path).await {
             queue.push_back((child_dest, child_path, depth + 1));
         }
     }
+    nodes
+}
 
+async fn read_control_map_async(
+    session: &Connection,
+    display: &DisplayGeometry,
+    active: Option<&WindowInfo>,
+) -> Option<ControlMap> {
+    let a11y = accessibility_connection(session).await?;
+    let ctx = find_active_context(&a11y, active).await?;
+
+    let source = DbusNodeSource { conn: &a11y };
+    let nodes = walk_control_nodes(&source, &ctx.node).await;
     control_map_from_nodes(&ctx.app, &ctx.window, &nodes, display)
 }
 
@@ -536,6 +642,145 @@ pub fn valid_object_path(path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::controls::{clean_name, ControlRole};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    fn visible_states() -> Vec<u32> {
+        vec![(1u32 << STATE_ENABLED) | (1u32 << STATE_SHOWING), 0]
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FakeRead {
+        State,
+        RoleId,
+        RoleName,
+        Name,
+        Extents,
+        Children,
+    }
+
+    struct FakeNode {
+        role_id: Option<u32>,
+        role_name: Option<String>,
+        name: Option<String>,
+        states: Option<Vec<u32>>,
+        bounds: Option<RectPx>,
+        children: Vec<(String, String)>,
+    }
+
+    impl FakeNode {
+        fn new(role_id: Option<u32>, role_name: &str, name: &str) -> Self {
+            Self {
+                role_id,
+                role_name: Some(role_name.into()),
+                name: Some(name.into()),
+                states: Some(visible_states()),
+                bounds: Some(RectPx {
+                    x: 20,
+                    y: 30,
+                    w: 80,
+                    h: 24,
+                }),
+                children: Vec::new(),
+            }
+        }
+    }
+
+    struct FakeSource {
+        nodes: HashMap<(String, String), FakeNode>,
+        reads: RefCell<Vec<(FakeRead, String, String)>>,
+    }
+
+    impl FakeSource {
+        fn new() -> Self {
+            Self {
+                nodes: HashMap::new(),
+                reads: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn add(&mut self, dest: &str, path: &str, node: FakeNode) {
+            self.nodes.insert((dest.into(), path.into()), node);
+        }
+
+        fn reads_for(&self, dest: &str, path: &str) -> Vec<FakeRead> {
+            self.reads
+                .borrow()
+                .iter()
+                .filter(|(_, d, p)| d == dest && p == path)
+                .map(|(read, _, _)| *read)
+                .collect()
+        }
+    }
+
+    impl NodeSource for FakeSource {
+        async fn state(&self, dest: &str, path: &str) -> Option<Vec<u32>> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::State, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .and_then(|n| n.states.clone())
+        }
+
+        async fn role_id(&self, dest: &str, path: &str) -> Option<u32> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::RoleId, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .and_then(|n| n.role_id)
+        }
+
+        async fn role_name(&self, dest: &str, path: &str) -> Option<String> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::RoleName, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .and_then(|n| n.role_name.clone())
+        }
+
+        async fn name(&self, dest: &str, path: &str) -> Option<String> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::Name, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .and_then(|n| n.name.clone())
+        }
+
+        async fn extents(&self, dest: &str, path: &str) -> Option<RectPx> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::Extents, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .and_then(|n| n.bounds)
+        }
+
+        async fn children(&self, dest: &str, path: &str) -> Vec<(String, String)> {
+            self.reads
+                .borrow_mut()
+                .push((FakeRead::Children, dest.into(), path.into()));
+            self.nodes
+                .get(&(dest.into(), path.into()))
+                .map(|n| n.children.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(future)
+    }
+
+    fn walk_fake(source: &FakeSource) -> Vec<AtspiNode> {
+        block_on(walk_control_nodes(source, &(":1.5".into(), "/root".into())))
+    }
 
     #[test]
     fn role_mapping_covers_names_and_numeric_fallback() {
@@ -603,6 +848,14 @@ mod tests {
         assert!(state_active_or_focused(&active));
         assert!(!state_active_or_focused(&[0, 0]));
         assert!(!state_active_or_focused(&[]));
+
+        let showing = [1u32 << 25, 0];
+        assert!(state_showing(&showing));
+        assert!(!state_showing(&[0, 0]));
+        assert!(!state_showing(&[]));
+        let enabled = [1u32 << 8, 0];
+        assert!(state_enabled(&enabled));
+        assert!(!state_enabled(&showing));
     }
 
     #[test]
@@ -614,6 +867,224 @@ mod tests {
         assert!(!is_valid_child(":1.5", ""));
         assert!(valid_object_path("/org/a11y/atspi/accessible/root"));
         assert!(!valid_object_path("not/a/path"));
+    }
+
+    #[test]
+    fn localized_or_unknown_role_name_falls_back_to_numeric_role() {
+        let mut source = FakeSource::new();
+        source.add(
+            ":1.5",
+            "/root",
+            FakeNode {
+                role_id: Some(23),
+                role_name: Some("frame".into()),
+                name: Some("Window".into()),
+                states: Some(visible_states()),
+                bounds: None,
+                children: vec![
+                    (":1.5".into(), "/localized".into()),
+                    (":1.5".into(), "/unknown".into()),
+                ],
+            },
+        );
+        let mut localized = FakeNode::new(Some(43), "Schaltfläche", "Save");
+        localized.bounds = Some(RectPx {
+            x: 100,
+            y: 120,
+            w: 80,
+            h: 24,
+        });
+        source.add(":1.5", "/localized", localized);
+        source.add(
+            ":1.5",
+            "/unknown",
+            FakeNode::new(Some(86), "widget mystère", "Help"),
+        );
+
+        let nodes = walk_fake(&source);
+        assert_eq!(nodes.len(), 2);
+        let save = nodes.iter().find(|n| n.name == "Save").unwrap();
+        assert_eq!(save.role, ControlRole::Button);
+        assert_eq!(
+            save.bounds,
+            Some(RectPx {
+                x: 100,
+                y: 120,
+                w: 80,
+                h: 24,
+            })
+        );
+        let help = nodes.iter().find(|n| n.name == "Help").unwrap();
+        assert_eq!(help.role, ControlRole::Link);
+
+        assert_eq!(
+            atspi_role_to_control_role_with_id(Some("Schaltfläche"), Some(43)),
+            Some(ControlRole::Button)
+        );
+        assert_eq!(
+            atspi_role_to_control_role_with_id(Some("push button"), Some(ROLE_PASSWORD_TEXT)),
+            None
+        );
+    }
+
+    #[test]
+    fn secure_role_40_skips_children_name_and_extents() {
+        let mut source = FakeSource::new();
+        source.add(
+            ":1.5",
+            "/root",
+            FakeNode {
+                role_id: Some(23),
+                role_name: Some("frame".into()),
+                name: Some("Login".into()),
+                states: Some(visible_states()),
+                bounds: None,
+                children: vec![
+                    (":1.5".into(), "/pw".into()),
+                    (":1.5".into(), "/pw-by-name".into()),
+                    (":1.5".into(), "/ok".into()),
+                ],
+            },
+        );
+        let mut pw = FakeNode::new(Some(ROLE_PASSWORD_TEXT), "Passworttext", "Password");
+        pw.children = vec![(":1.5".into(), "/pw/inner".into())];
+        source.add(":1.5", "/pw", pw);
+        source.add(
+            ":1.5",
+            "/pw/inner",
+            FakeNode::new(Some(43), "push button", "Leak"),
+        );
+
+        let mut pw_by_name = FakeNode::new(Some(43), "password text", "Password");
+        pw_by_name.children = vec![(":1.5".into(), "/pw-by-name/inner".into())];
+        source.add(":1.5", "/pw-by-name", pw_by_name);
+        source.add(
+            ":1.5",
+            "/pw-by-name/inner",
+            FakeNode::new(Some(43), "push button", "Leak2"),
+        );
+
+        source.add(":1.5", "/ok", FakeNode::new(Some(43), "push button", "OK"));
+
+        let nodes = walk_fake(&source);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "OK");
+        assert_eq!(nodes[0].role, ControlRole::Button);
+
+        for path in ["/pw", "/pw-by-name"] {
+            let reads = source.reads_for(":1.5", path);
+            assert!(!reads.contains(&FakeRead::Name), "{path}: read name");
+            assert!(!reads.contains(&FakeRead::Extents), "{path}: read extents");
+            assert!(
+                !reads.contains(&FakeRead::Children),
+                "{path}: read children"
+            );
+        }
+        assert!(source.reads_for(":1.5", "/pw/inner").is_empty());
+        assert!(source.reads_for(":1.5", "/pw-by-name/inner").is_empty());
+    }
+
+    #[test]
+    fn hidden_subtree_at_depth_gt_zero_is_skipped() {
+        let mut source = FakeSource::new();
+        source.add(
+            ":1.5",
+            "/root",
+            FakeNode {
+                role_id: Some(23),
+                role_name: Some("frame".into()),
+                name: Some("Window".into()),
+                // Depth-0 roots/focused windows may omit SHOWING.
+                states: Some(vec![0, 0]),
+                bounds: None,
+                children: vec![
+                    (":1.5".into(), "/hidden".into()),
+                    (":1.5".into(), "/ok".into()),
+                ],
+            },
+        );
+        let mut hidden = FakeNode::new(Some(43), "push button", "Hidden");
+        hidden.states = Some(vec![1u32 << STATE_ENABLED, 0]);
+        hidden.children = vec![(":1.5".into(), "/hidden/child".into())];
+        source.add(":1.5", "/hidden", hidden);
+        source.add(
+            ":1.5",
+            "/hidden/child",
+            FakeNode::new(Some(43), "push button", "Leak"),
+        );
+        source.add(":1.5", "/ok", FakeNode::new(Some(43), "push button", "OK"));
+
+        let nodes = walk_fake(&source);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "OK");
+        assert_eq!(source.reads_for(":1.5", "/hidden"), vec![FakeRead::State]);
+        assert!(source.reads_for(":1.5", "/hidden/child").is_empty());
+    }
+
+    #[test]
+    fn normal_visible_button_maps() {
+        let mut source = FakeSource::new();
+        source.add(
+            ":1.5",
+            "/root",
+            FakeNode {
+                role_id: Some(23),
+                role_name: Some("frame".into()),
+                name: Some("Window".into()),
+                states: Some(visible_states()),
+                bounds: None,
+                children: vec![(":1.5".into(), "/ok".into())],
+            },
+        );
+        let mut ok = FakeNode::new(Some(43), "push button", "SkyOK");
+        ok.bounds = Some(RectPx {
+            x: 40,
+            y: 50,
+            w: 90,
+            h: 30,
+        });
+        source.add(":1.5", "/ok", ok);
+
+        let nodes = walk_fake(&source);
+        assert_eq!(nodes.len(), 1);
+        let node = &nodes[0];
+        assert_eq!(node.id, ":1.5:/ok");
+        assert_eq!(node.role, ControlRole::Button);
+        assert_eq!(node.name, "SkyOK");
+        assert_eq!(
+            node.bounds,
+            Some(RectPx {
+                x: 40,
+                y: 50,
+                w: 90,
+                h: 30,
+            })
+        );
+    }
+
+    #[test]
+    fn disabled_visible_control_is_not_listed() {
+        let mut source = FakeSource::new();
+        source.add(
+            ":1.5",
+            "/root",
+            FakeNode {
+                role_id: Some(23),
+                role_name: Some("frame".into()),
+                name: Some("Window".into()),
+                states: Some(visible_states()),
+                bounds: None,
+                children: vec![(":1.5".into(), "/disabled".into())],
+            },
+        );
+        let mut disabled = FakeNode::new(Some(43), "push button", "Disabled");
+        disabled.states = Some(vec![1u32 << STATE_SHOWING, 0]);
+        source.add(":1.5", "/disabled", disabled);
+
+        assert!(walk_fake(&source).is_empty());
+        let reads = source.reads_for(":1.5", "/disabled");
+        assert!(!reads.contains(&FakeRead::Name));
+        assert!(!reads.contains(&FakeRead::Extents));
     }
 
     #[test]

@@ -63,9 +63,14 @@ Linux AT-SPI tree reading is implemented via accessibility D-Bus (`zbus`; discov
 `org.a11y.Bus.GetAddress`, bounded BFS max 400 nodes/depth 10/128 children/300 ms budget,
 allowlisted roles, bounds clamped/redacted via `ControlMap::from_snapshot`, graceful `None`
 on failure/timeout). Focused app/window fallback via AT-SPI active/focused state helps when
-X11 EWMH has no active window. Known limits: toolkits with accessibility disabled expose
-no tree; Wayland-native GTK reports window-local extents `(0,0)` (X11/XWayland GTK reports
-screen-global extents); multi-monitor primary-geometry mismatch can filter controls.
+X11 EWMH has no active window. Hardening (2026-12-19): numeric `GetRole` fallback when
+`GetRoleName` is localized/unmapped; secure/password nodes (numeric role 40 or role name
+`password text`) skip name/extents/children entirely; non-SHOWING subtrees below depth 0
+are pruned before reading nodes; nodes missing ENABLED are not listed (children still
+walked). Known limits: toolkits with accessibility disabled expose no tree; Wayland-native
+GTK reports window-local extents `(0,0)` (X11/XWayland GTK reports screen-global extents);
+multi-monitor primary-geometry mismatch can filter controls; cross-app pid/start-time
+ownership binding and exact-window matching remain follow-ups (OQ-PLAT-2).
 
 Allowed roles (`ControlRole`): button, link, tab, radio, checkbox, menuitem, switch,
 textfield (labels/centers only; editable values are never shared). `from_snapshot` caps
